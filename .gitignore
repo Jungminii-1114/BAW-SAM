@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+
+sam2.1_hiera_large.pt
+sam2.1_l.pt
+data/
+Seher_code/

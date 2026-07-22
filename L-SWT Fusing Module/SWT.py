@@ -44,10 +44,12 @@ class WaveletLevelData:
 
     # M_l = |cH_l| + |cV_l| + |cD_l|
     response_map: np.ndarray
-
     normalized_response: np.ndarray
-
     normalized_diagnostic: PercentileNormDiagnostic
+
+    binary_map: Optional[np.ndarray] = None
+    cleaned_binary_map: Optional[np.ndarray] = None
+
 
     
 
@@ -160,7 +162,7 @@ class SWT_generator(object):
         p_high = float(p_high)
         percentile_span = p_high - p_low
 
-        breakpoint()
+        #breakpoint()
         print(f"")
 
         sanitized_response = np.where(
@@ -228,7 +230,7 @@ class SWT_generator(object):
         
         img = img.astype(np.float32) / 255.0
         
-        breakpoint()
+        #breakpoint()
         print(f"image shape: {img.shape}, img.dtype: {img.dtype}")
 
         h, w = img.shape
@@ -236,23 +238,23 @@ class SWT_generator(object):
         new_h = int(np.ceil(h / factor) * factor)
         new_w = int(np.ceil(w / factor) * factor)
         
-        breakpoint()
+        #breakpoint()
         print(f"new_h: {new_h}, new_w: {new_w}")
 
         pad_h = new_h - h
         pad_w = new_w - w
 
-        breakpoint()
+        #breakpoint()
         print(f"pad_h: {pad_h}, pad_w: {pad_w}")
 
         img_padded = cv2.copyMakeBorder(img, 0, pad_h, 0, pad_w, borderType=cv2.BORDER_REFLECT)
         
-        breakpoint()
+        #breakpoint()
         print(f"img_padded.shape: {img_padded.shape}")
 
         coeffs_swt = pywt.swt2(img_padded, self.wavelet, level=self.level)
         
-        breakpoint()
+        #breakpoint()
         print(f"len(coeffs_swt): {len(coeffs_swt)}, self.level: {self.level}. They must be the same value.")
         print(f"cH shape들을 한번에 확인합니다: {[c[1][0].shape for c in coeffs_swt]}")
 
@@ -265,13 +267,13 @@ class SWT_generator(object):
             cV = np.asarray(cV[:h, :w], dtype=np.float32)
             cD = np.asarray(cD[:h, :w], dtype=np.float32)
 
-            breakpoint()
+            #breakpoint()
             print(f"cH's shape: {cH.shape}, cV's shape: {cV.shape}, cD's shape: {cD.shape}")
 
             # M_l
             response = np.abs(cH) + np.abs(cV) + np.abs(cD)
 
-            breakpoint()
+            #breakpoint()
             print(f"respose map M_l's shape: {response.shape}\nResponse.min(): {response.min()}, Response.max(): {response.max()}")
 
 
@@ -296,6 +298,7 @@ class SWT_generator(object):
                 response_map=response,
                 normalized_response=normalized,
                 normalized_diagnostic=diagnostic,
+
             )
 
         # 호출자가 항상 level 1 → L 순서로 접근할 수 있도록 정렬한다.

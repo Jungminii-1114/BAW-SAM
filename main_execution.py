@@ -98,6 +98,9 @@ def draw_boxes(image, boxes, scores):
     return canvas
 # ===========================================================
 
+def build_fixed_budget_queries():
+    pass
+
 
 def main():
     args = parse_args()
@@ -159,6 +162,10 @@ def main():
         ### Call SWT_generator Module
         output = SWT_generator(img_path=img_path)
         output = SWT_generator(img_path=img_path).generate()
+
+        
+
+
         #print(f"\nOUTPUT: {output}")
         
 

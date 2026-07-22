@@ -1,10 +1,8 @@
 from dataclasses import dataclass, field
 from enum import Enum
 
-import cv2
 import numpy as np
-import matplotlib.pyplot as plt
-from typing import Dict
+from typing import Dict, Optional
 
 class ThresholdMethods(str, Enum):
     ABSOLUTE = "absolute"
@@ -35,11 +33,15 @@ class ThresholdDiagnostic:
     threshold_value: float
 
     foreground_count: int
-    foreground_fraction: float
+    selected_ratio: float
+    degenerate: bool
+    reason: Optional[str]
 
 class ThresholdBuilder(object):
     def __init__(self, config: ThresholdConfig):
         self.config = config
+
+        self._validate_config()
         
     def _validate_config(self) -> None:
         if not isinstance(self.config.mode, ThresholdMethods):
@@ -53,11 +55,16 @@ class ThresholdBuilder(object):
             return self._build_quantile(normalized_response, level)
         elif self.config.mode == ThresholdMethods.OTSU:
             return self._build_otsu(normalized_response, level)
+        else:
+            raise ValueError(f"Unhandled mode: {self.config.mode}")
 
     def _make_diagnostic(self, binary_map: np.ndarray, threshold_value: float, level: int) -> ThresholdDiagnostic:
-        foreground_count = binary_map > threshold_value
+        #foreground_count = binary_map > threshold_value
+        foreground_count = int(binary_map.sum())
 
-        selected_ratio = float(foreground_count.sum()) / binary_map.size
+        #selected_ratio = float(foreground_count.sum()) / binary_map.size
+        selected_ratio = float(foreground_count) / binary_map.size
+
 
         if selected_ratio == 0.0:
             degenerate, reason = True, "empty_after_threshold"
@@ -78,6 +85,28 @@ class ThresholdBuilder(object):
             reason=reason
         ) 
 
+    def _otsu_threshold(self, values: np.ndarray, num_bins: int) -> float:
+        """[0, 1] 범위 values에 대하여 num_bins 히스토그램 기준으로 otsu cutoff를 [0,1] 스케일로 반환."""
+        hist, bin_edges = np.histogram(values, bins=num_bins, range=(0.0, 1.0))
+        hist = hist.astype(np.float64)
+
+        bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2.0
+        total = hist.sum()
+
+        # 누적 weight/mean (class 0 = 왼쪽, class 1 = 오른쪽)
+        weight0 = np.cumsum(hist)
+        weight1 = total - weight0
+
+        # 0으로 나누는 걸 피하려고 아주 작은 epsilon 대신 마스킹 사용
+        cum_sum = np.cumsum(hist * bin_centers)
+        mean0 = np.divide(cum_sum, weight0, out=np.zeros_like(cum_sum), where=weight0 > 0)
+        mean1 = np.divide(cum_sum[-1] - cum_sum, weight1, out=np.zeros_like(cum_sum), where=weight1 > 0)
+
+        between_class_variance = weight0 * weight1 * (mean0 - mean1) ** 2
+
+        best_bin = int(np.argmax(between_class_variance))
+        return float(bin_centers[best_bin])
+    
     def _build_absolute(self, normalized_response: np.ndarray, level: int):
         tau = self.config.tau_by_level.get(level, self.config.default_tau)
 
@@ -92,16 +121,24 @@ class ThresholdBuilder(object):
         tau_effective = np.quantile(normalized_response, quantile) # quantile에 따른 분위수 계산
         binary_map = normalized_response > tau_effective
         
-        return binary_map, self._make_diagnostic(binary_map, quantile, level)
-        #return binary_map, self._make_diagnostic(binary_map, tau_effective, level) #둘 중 무엇을 넘겨줘야할지 잘 모르겠음
+        #return binary_map, self._make_diagnostic(binary_map, quantile, level)
+        return binary_map, self._make_diagnostic(binary_map, tau_effective, level) #둘 중 무엇을 넘겨줘야할지 잘 모르겠음
 
-    def _build_otsu(self, normalized_response: np.ndarray, level: int) -> tuple[np.ndaray, ThresholdDiagnostic]:
+    # def _build_otsu(self, normalized_response: np.ndarray, level: int) -> tuple[np.ndaray, ThresholdDiagnostic]:
+    #     if normalized_response.ndim != 2:
+    #         raise ValueError(f"normalized_response must be a 2-D array, but we got shape {normalized_response.shape}")
+        
+    #     image = (np.clip(normalized_response, 0.0, 1.0) * 255).astype(np.uint8)
+
+    #     ret, otsu_val = cv2.threshold(image, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    #     tau_effective = ret / 255.0
+    #     binary_map = otsu_val > 0
+    #     return binary_map, self._make_diagnostic(binary_map, tau_effective, level)
+    
+    def _build_otsu(self, normalized_response: np.ndarray, level: int):
         if normalized_response.ndim != 2:
             raise ValueError(f"normalized_response must be a 2-D array, but we got shape {normalized_response.shape}")
-        
-        image = (np.clip(normalized_response, 0.0, 1.0) * 255).astype(np.uint8)
 
-        ret, otsu_val = cv2.threshold(image, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-        tau_effective = ret / 255.0
-        binary_map = otsu_val > 0
+        tau_effective = self._otsu_threshold(normalized_response, self.config.otsu_num_bins)
+        binary_map = normalized_response > tau_effective
         return binary_map, self._make_diagnostic(binary_map, tau_effective, level)
