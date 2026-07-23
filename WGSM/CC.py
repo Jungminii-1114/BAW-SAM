@@ -88,7 +88,7 @@ isolated_only(morphology)와의 관계:
 import cv2
 import numpy as np
 from enum import Enum
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 
