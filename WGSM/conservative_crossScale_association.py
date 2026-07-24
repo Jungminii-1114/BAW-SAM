@@ -153,7 +153,7 @@ class CrossScaleAssociationBuilder:
         # INVALID 객체는 지우고 ELIGIBLE 객체만 남겨서 반환해주도록 한다.
         # 해당 객체는 build -> build_candidates_edges로 순환        
 
-    def _build_candidates_edges(self, comps_a: list[ComponentRecord], comps_b: list[ComponentRecord], level_a: int, level_b: int) -> list[CandiadateEdge]:
+    def _build_candidates_edges(self, comps_a: list[ComponentRecord], comps_b: list[ComponentRecord], level_a: int, level_b: int) -> tuple[list[CandiadateEdge], dict[str, int]]:
         # Make tensor an each bbox 
         tensor_boxA = torch.tensor([c.bbox for c in comps_a], dtype=torch.float32)
         tensor_boxB = torch.tensor([c.bbox for c in comps_b], dtype=torch.float32)
@@ -209,6 +209,18 @@ class CrossScaleAssociationBuilder:
             & (response_similarity >= self.config.min_response_similarity)
         )  # (Na, Nb) bool
 
+        # 어떤 기준 때문에 후보에서 떨어졌는지 사유별로 집계한다.
+        # 기준 4개가 AND로 묶여 있어서 하나의 pair가 여러 사유에 동시에 걸릴 수 있음
+        # (배타적 집계가 아님 -> 사유별 합이 전체 rejected pair 수보다 클 수 있음).
+        # threshold를 어느 방향으로 움직여야 하는지 감이 아니라 데이터로 보기 위한 진단용 집계.
+        rejected = ~candidate_mask
+        reason_counts = {
+            "iou_below_threshold": int((rejected & (iou < self.config.identity_iou_threshold)).sum().item()),
+            "centroid_distance_exceeded": int((rejected & (centroid_distance > self.config.centroids_distance_threshold)).sum().item()),
+            "area_ratio_out_of_range": int((rejected & ((area_ratio < self.config.area_ratio_min) | (area_ratio > self.config.area_ratio_max))).sum().item()),
+            "response_similarity_below_gate": int((rejected & (response_similarity < self.config.min_response_similarity)).sum().item()),
+        }
+
         symmetric_coverage = torch.minimum(containment_a_in_b, containment_b_in_a)
 
         centroid_similarity = 1.0 - (centroid_distance / self.config.centroids_distance_threshold).clamp(max=1.0)
@@ -257,8 +269,8 @@ class CrossScaleAssociationBuilder:
                 area_similarity=float(area_similarity[i, j]),
             ))
 
-        return edges
-    
+        return edges, reason_counts
+
     def _promote_primary_edges(self, edges: list[CandiadateEdge]) -> list[CandiadateEdge]:
         best_for_a: dict[str, CandiadateEdge] = {}
         for e in edges:
@@ -324,13 +336,16 @@ class CrossScaleAssociationBuilder:
         levels = sorted(clean_components.keys())
         all_candidate_edges: list[CandiadateEdge] = []
         total_candidate_pairs = 0
+        rejection_count_by_reason: dict[str, int] = {}
 
         for level_a, level_b in zip(levels[:-1], levels[1:]):
             comps_a = clean_components[level_a]   # 이미 ELIGIBLE만 걸러진 리스트
             comps_b = clean_components[level_b]
             total_candidate_pairs += len(comps_a) * len(comps_b)
 
-            edges = self._build_candidates_edges(comps_a, comps_b, level_a, level_b)
+            edges, reason_counts = self._build_candidates_edges(comps_a, comps_b, level_a, level_b)
+            for reason, count in reason_counts.items():
+                rejection_count_by_reason[reason] = rejection_count_by_reason.get(reason, 0) + count
             edges = self._promote_primary_edges(edges)
             all_candidate_edges.extend(edges)
 
@@ -399,9 +414,11 @@ class CrossScaleAssociationBuilder:
             filtered_components_ids=(),   # Post-CC filtering 아직 미구현이라 항상 빈 값
 
             candidate_pair_count=total_candidate_pairs,
-            prefilter_rejection_count=0,  # candidate_mask가 한 번에 AND로 묶여 있어서 단계별 분리가 안 됨
+            prefilter_rejection_count=0,  # 별도 prefilter 단계 없음 (전부 하나의 hard gate로 처리)
             hard_gate_rejection_count=total_candidate_pairs - len(all_candidate_edges),
-            rejection_count_by_reason={},  # 위와 같은 이유로 세부 사유별 집계는 아직 없음
+            # 사유별 집계는 배타적이지 않음 -- 한 pair가 여러 기준에 동시에 걸릴 수 있어서
+            # 값의 합이 hard_gate_rejection_count보다 클 수 있음 (자세한 내용은 _build_candidates_edges 참고)
+            rejection_count_by_reason=rejection_count_by_reason,
             compatible_edge_count=len(all_candidate_edges),
             primary_edge_count=len(primary_edges),
             secondary_edge_count=len(all_candidate_edges) - len(primary_edges),
