@@ -11,12 +11,12 @@ sigma_px = clamp(sigma_scale_factor * region_diagnostic, sigma_min_px, sigma_max
 from __future__ import annotations
 
 import numpy as np
-import cv2
 import math
+import zlib
 
 
-from typing import Optional, Literal, Any
-from dataclasses import dataclass, field
+from typing import Optional, Any
+from dataclasses import dataclass
 
 from H1 import H1PointCandidate
 from H2 import H2PointCandidate
@@ -72,7 +72,7 @@ class JitterBuilder:
         self._validate_config()
 
     def _validate_config(self) -> None:
-        if not isinstance(self.coinfig.enabled, bool):
+        if not isinstance(self.config.enabled, bool):
             raise ValueError(f"enalbed must be bool, got {type(self.config.enabled)}")
         if not isinstance(self.config.provisional_seed_cap_per_group, int):
             raise ValueError(f"provisional_seed_cap_per_group must be an 'int' type.")
@@ -91,46 +91,93 @@ class JitterBuilder:
                 raise ValueError(f"{name} must be a finite number, we got {value}")
             if value < 0:
                 raise ValueError(f"{name} must be non-negative, we got {value}")
-        if self.config.sigma_max_px > self.config.sigma_min_px:
+        if self.config.sigma_min_px > self.config.sigma_max_px:
             raise ValueError("sigma_min_px must be less or equal than sigma_max_px")
         if not isinstance(self.config.random_seed, int):
             raise ValueError("random seed must be an integer.")
 
 
     def _build_for_region(self, region: SamplingRegionRecord, candidates: list) -> tuple[list[JitterPointCandidate], JitterRegionDiagnostic]:
-        # X-1) candidates가 비어있으면 즉시 skipped=True 진단 반환 (reason="no_input_candidates")
-        # X-2) _select_seeds로 provisional_seed_cap_per_group개까지 seed 추리기
+        # O-1) candidates가 비어있으면 즉시 skipped=True 진단 반환 (reason="no_input_candidates")
+        # O-2) _select_seeds로 provisional_seed_cap_per_group개까지 seed 추리기
         # O-3) _region_diagonal(region)으로 이 region의 크기(대각선) 계산
         # O-4) sigma_px = clamp(sigma_scale_factor * diagonal, sigma_min_px, sigma_max_px)
-        # 5) 각 seed마다 _jitter_seed(seed, sigma_px) 호출해서 jitter_count_per_seed개 좌표 생성
-        # 6) "원본 seed 좌표들" + "새로 생성된 jitter 좌표들"을 합쳐서 _dedupe_points로 정리
+        # O-5) 각 seed마다 _jitter_seed(seed, sigma_px) 호출해서 jitter_count_per_seed개 좌표 생성
+        # O-6) "원본 seed 좌표들" + "새로 생성된 jitter 좌표들"을 합쳐서 _dedupe_points로 정리
         #    (우선순위: 원본 seed가 jitter 사본보다 먼저 오도록 순서 유지 -- H3에서 했던 것과
         #     같은 이유, 원본이 사본한테 자리를 뺏기면 안 됨)
-        # 7) dedup 살아남은 좌표마다 JitterPointCandidate로 wrap
+        # O-7) dedup 살아남은 좌표마다 JitterPointCandidate로 wrap
         #    (원본 seed였는지 jitter 사본이었는지에 따라 metadata의 is_seed/jitter_index를 다르게 채움,
         #     source_stage/region_id/group_id/quality는 그 좌표가 유래한 원본 seed candidate에서 그대로 가져옴)
-        # 8) JitterRegionDiagnostic 계산해서 반환
+        # O-8) JitterRegionDiagnostic 계산해서 반환
         if not candidates:
             diagnostic = JitterRegionDiagnostic(
-                    region_id=...
-                )
-            return JitterResult(candidates=...)
-        
-        num_2_figure = self.config.provisional_seed_cap_per_group
-        
-        seeds = []
-        seeds.append(self._select_seeds)
+                region_id=region.region_id,
+                group_id=region.group_id,
+                input_candidate_count=0,
+                seed_count=0,
+                jittered_count=0,
+                deduped_count=0,
+                selected_count=0,
+                sigma_px=0.0,
+                skipped=True,
+                reason="no_input_candidates",
+            )
+            return [], diagnostic
+
+        seeds = self._select_seeds(candidates, self.config.provisional_seed_cap_per_group)
         origin: dict[tuple[float, float], dict] = {}
 
         diagonal = self._region_diagonal(region)
-        sigma_px = self.config.sigma_scale_factor * diagonal
-        sigma_px = np.clip(self.config.sigma_scale_factor * diagonal, self.config.sigma_min_px, self.config.sigma_max_px)
+        sigma_px = float(np.clip(self.config.sigma_scale_factor * diagonal, self.config.sigma_min_px, self.config.sigma_max_px))
         # sigma_px = max(sigma_min_px, min(sigma_px, sigma_max_px))
+
+        seed_points: list[tuple[float, float]] = []
+        jitter_points: list[tuple[float, float]] = []
         for seed in seeds:
+            seed_points.append((seed.x, seed.y))
             origin[(seed.x, seed.y)] = {"seed": seed, "is_seed": True, "jitter_index": None}
             for idx, (jx, jy) in enumerate(self._jitter_seed(seed, sigma_px=sigma_px)):
+                jitter_points.append((jx, jy))
                 origin[(jx, jy)] = {"seed": seed, "is_seed": False, "jitter_index": idx}
-            output_coord = self._jitter_seed(seed, sigma_px)
+
+        combined = seed_points + jitter_points
+        final_points = self._dedupe_points(combined, self.config.local_dedup_radius_px)
+
+        result: list[JitterPointCandidate] = []
+        for x, y in final_points:
+            info = origin[(x, y)]
+            seed = info["seed"]
+            result.append(
+                JitterPointCandidate(
+                    x=x,
+                    y=y,
+                    quality=seed.quality,
+                    source_stage=seed.source_stage,
+                    region_id=seed.region_id,
+                    group_id=seed.group_id,
+                    metadata={
+                        "seed_id": id(seed),
+                        "is_seed": info["is_seed"],
+                        "jitter_index": info["jitter_index"],
+                        "sigma_px": sigma_px,
+                    },
+                )
+            )
+
+        diagnostic = JitterRegionDiagnostic(
+            region_id=region.region_id,
+            group_id=region.group_id,
+            input_candidate_count=len(candidates),
+            seed_count=len(seeds),
+            jittered_count=len(jitter_points),
+            deduped_count=len(combined) - len(final_points),
+            selected_count=len(result),
+            sigma_px=sigma_px,
+            skipped=False,
+            reason=None,
+        )
+        return result, diagnostic
 
 
     def _select_seeds(self, candidates: list, cap: int) -> list:
@@ -142,7 +189,8 @@ class JitterBuilder:
 
     def _region_diagonal(self, region: SamplingRegionRecord) -> float:
         # region.base_support.bbox의 대각선 길이
-        x1, y1, x2, y2 = region.base_support.bbox
+        bbox = region.base_support.bbox
+        x1, y1, x2, y2 = bbox.x1, bbox.y1, bbox.x2, bbox.y2
         return float(np.hypot(max(0, x2 - x1), max(0, y2 - y1)))
 
     def _jitter_seed(self, seed, sigma_px: float) -> list[tuple[float, float]]:
@@ -151,7 +199,11 @@ class JitterBuilder:
         #   -> 처리 순서/다른 seed 존재 여부와 무관하게 항상 같은 결과 (지난번 논의한 "방식 B")
         # rng.normal(0, sigma_px, size=(jitter_count_per_seed, 2))로 (dx, dy) 오프셋 생성
         # (seed.x + dx, seed.y + dy) 좌표 리스트로 반환
-        pass
+        seed_key = f"{seed.region_id}|{seed.group_id}|{seed.source_stage}|{seed.x}|{seed.y}"
+        seed_hash = zlib.crc32(seed_key.encode())  # 프로세스마다 값이 바뀌는 built-in hash() 대신 안정적인 해시 사용
+        rng = np.random.default_rng((self.config.random_seed, seed_hash))
+        offsets = rng.normal(0.0, sigma_px, size=(self.config.jitter_count_per_seed, 2))
+        return [(seed.x + dx, seed.y + dy) for dx, dy in offsets]
 
     def _dedupe_points(self, points: list[tuple[float, float]], min_spacing_px: float) -> list[tuple[float, float]]:
         selected: list[tuple[float, float]] = []

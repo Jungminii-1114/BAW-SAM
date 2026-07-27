@@ -18,8 +18,8 @@ budget controller 순으로 이어지는, SAM에 넣을 point prompt를 만들�
 | 7 | H1 candidate 생성 | `H1.py` | ✅ 완료 — `ClosedSupportAnalyzer`(구멍 있는 닫힌 support만 통과) + distance-transform local maxima로 interior point 생성. mock 데이터 단위 테스트 검증 |
 | 8 | H2 candidate 생성 | `H2.py` | ✅ 완료 — contour anchor 기반 q_plus/q_minus 대칭 boundary-offset point pair 생성 |
 | 9 | H3 candidate 생성 | `H3.py` | ✅ 완료 — tight/medium/context grid(`nested_box`/`ring` 두 모드) + holistic representative point, 우선순위 기반 greedy dedup + tier cap 구현. mock 데이터 단위 테스트 검증 |
-| 10 | Jitter | `Jitter.py` | ⬜ 빈 파일 — 다음 작업 대상 |
-| 11 | Region Score | `Region_score.py` | ⬜ 빈 파일 |
+| 10 | Jitter | `Jitter.py` | ✅ 완료 — quality 상위 seed 선택 + region 크기 비례 sigma로 결정론적 jitter 생성·dedup. 미해결 이슈 1건(11절 참고) |
+| 11 | Region Score | `Region_score.py` | ⬜ 빈 파일 — 다음 작업 대상 |
 | 12 | Budget Controller | `budget_controller.py` | 🚧 설계(docstring, dataclass, 메서드 시그니처)만 완료, 전부 `pass` stub |
 | 13 | Quality-Diversity 내부 선택 | `budget_controller.py`의 `_select_within_region` | ⬜ stub만 존재 |
 | 14 | Uniform Branch | `budget_controller.py`의 `_build_uniform_branch` | ⬜ stub만 존재 |
@@ -113,9 +113,11 @@ shape을 통일. 각 hypothesis의 세부 로직은 아래 "단계별 핵심 설
 - `H2.py`: `H2BoundaryOffsetCandidateBuilder` — contour anchor에서 대칭 q_plus/q_minus offset pair
 - `H3.py`: `H3RegionGridCandidateBuilder` — tight/medium/context grid + holistic representative point
 
-### `Jitter.py` (16 — 아직 빈 파일)
-`JitterConfig`는 `config.py`에 이미 정의됨 (bounded provisional seed cap + deterministic jitter).
-설계 방향은 "단계별 핵심 설계 원칙"에 아직 없음 — 다음 작업 대상.
+### `Jitter.py` (16 — 구현 완료, 미해결 이슈 1건)
+`JitterBuilder` — H1+H2+H3 후보 중 quality 상위 `provisional_seed_cap_per_group`개를 seed로
+추리고, region 크기에 비례한 `sigma_px`만큼 seed마다 결정론적으로(seed별 안정적 해시 시드)
+jitter 사본을 만든 뒤 dedup. 세부 로직·수식은 "단계별 핵심 설계 원칙" 11절 참고. **작은 region에서
+jitter가 자기 자신의 dedup에 걸려 무력화되는 미해결 이슈가 있음** (11절 하단).
 
 ### `Region_score.py` (17 — 아직 빈 파일)
 `RegionScoreConfig`(`config.py`)는 `s_k = epsilon + weighted sum of normalized features`
@@ -198,6 +200,56 @@ Weighted/Uniform 분리 → region별 quota 배분 → `_select_within_region`(q
   제거하는데, **우선순위(holistic > tight > medium > context) 순서로 입력을 넣어야** dedup에서
   더 중요한 점이 먼저 자리를 차지함 (순서 반대로 하면 대표점이 근처 grid 점한테 밀려서 사라짐).
 
+### 11. Jitter
+- **동작**: region의 H1+H2+H3 후보 중 quality 상위 `provisional_seed_cap_per_group`개(기본 10)를
+  seed로 확정 → `sigma_px = clamp(sigma_scale_factor * diagonal(base_support.bbox), sigma_min_px,
+  sigma_max_px)`로 region 크기에 비례한 흔들림 폭 계산 → seed마다 `zlib.crc32`로 만든 안정적
+  해시를 시드로 쓰는 독립 RNG(`np.random.default_rng((random_seed, seed_hash))`)로
+  `jitter_count_per_seed`개의 정규분포 오프셋 생성 → 원본 seed가 사본보다 먼저 오도록 순서를
+  유지한 채 결합 → `local_dedup_radius_px`로 greedy dedup.
+- 파이썬 내장 `hash()` 대신 `zlib.crc32`를 쓴 이유: `hash()`는 문자열에 대해 프로세스마다 값이
+  달라지는 해시 무작위화(`PYTHONHASHSEED`)가 적용되어, 같은 코드를 다른 실행에서 돌리면 "결정론적"이라는
+  이름이 무색하게 다른 jitter 결과가 나올 수 있음.
+
+**미해결 이슈 — 작은 region에서 jitter가 dedup에 의해 무력화됨**
+
+- **발견 경위**: `Jitter.py` 구현 완료 후 mock 데이터로 `build()`를 실제로 돌려 검증하는 과정에서,
+  `jittered_count=4`(seed 2개 × jitter 2개)인데 `deduped_count=4` — 즉 **새로 만든 jitter 사본이
+  전부 dedup으로 제거되고 원본 seed만 남는** 현상을 발견함.
+- **원인 (수식)**: jitter 오프셋 $(dx,dy) \sim \mathcal{N}(0,\sigma^2)$일 때, 그 점이 반경 $R$(=
+  `local_dedup_radius_px`) 안에 들어와 제거될 확률은 Rayleigh 분포로:
+  $$P(r < R) = 1 - e^{-R^2 / 2\sigma^2}$$
+  - 큰 region(대각선 200px → $\sigma \approx 8$px, $R=3$px 기본값): $P \approx 6.8\%$ → 93%는
+    생존, 문제 없음.
+  - 작은 region(`sigma_min_px`=1.0px 바닥에 눌린 경우, $R=3$px): $P(r<3) = 1-e^{-4.5} \approx
+    98.9\%$ → 거의 전부 제거됨.
+  - `REPORT FOLDER/sampling_region_report.html`에서 확인한 실제 데이터의 **median area가 4px**라,
+    이 "작은 region" 케이스가 우리 데이터에서 오히려 다수파임 — 드문 edge case가 아니라 실전에서
+    자주 부딪히는 문제.
+- **재해석 질문 (아직 결론 안 남)**: "4px짜리 물체를 3px씩이나 흔드는 게 애초에 의미가 있는가?"
+  대각선이 2.8px인 물체에 sigma가 3px에 가까우면, jitter가 오히려 물체 밖(배경)으로 튕겨나갈
+  위험이 더 크다. 즉 "작은 물체에서 jitter가 사라지는 것"이 버그가 아니라 **물체 크기 대비 합리적인
+  동작일 수도 있다**는 반론이 있음 — 이 해석에 따라 아래 선택지의 무게가 달라짐.
+- **검토한 선택지**:
+  - **A. `sigma_min_px`를 dedup 반경보다 확실히 크게 올림** (예: $\sigma_{\min} \ge 2R$). 코드
+    변경 없이 config 값만 조정. 단점: 작은 물체가 그만큼 더 쉽게 물체 밖으로 튕겨나감 — 문제를
+    없애는 게 아니라 다른 문제로 옮기는 것에 가까움.
+  - **B. 같은 seed 출신 사본끼리는 dedup을 면제**(다른 seed와 충돌할 때만 제거). 근본 원인을 직접
+    겨냥한 가장 "정확한" 해법. 단점: `_dedupe_points`가 지금은 좌표만 보는 순수 함수인데, 어느
+    점이 어느 seed 소속인지 같이 알아야 해서 시그니처/구현 비용이 제일 큼 (H3와 공유하던 단순
+    구현을 못 씀).
+  - **C. dedup 반경을 `sigma_px`에 연동** (`effective_radius = min(local_dedup_radius_px, sigma_px
+    * k)`). Region마다 자동으로 조정되어 사람이 매번 재튜닝할 필요 없음. 단점:
+    `local_dedup_radius_px`의 원래 의미("이보다 가까우면 무조건 제거하는 절대 하한")가 상황별로
+    달라지는 상대적 개념으로 바뀜.
+  - **D. Config validation으로 `sigma_min_px > local_dedup_radius_px`를 강제**. 완전한 해결은
+    아님(그 경계에서도 위 수식대로 39% 정도는 여전히 제거됨) — 다만 구조적으로 jitter를 전면
+    무력화시키는 명백한 설정 실수만이라도 생성자 단계에서 차단. 구현 제일 쉬움.
+  - **E. 그냥 둔다** — 위 재해석 질문을 그대로 받아들여서, 작은 region에서 jitter가 사실상 no-op이
+    되는 걸 "물체 크기 대비 합리적인 동작"으로 문서화하고 끝냄. 코드 변경 없음.
+  - 잠정 의견은 D+E 조합(명백한 설정 실수만 막고 나머지는 자연스러운 동작으로 수용)이었으나,
+    **아직 최종 결정되지 않음** — 다음에 다시 볼 것.
+
 ### 12. Budget Controller
 - 입력: region마다의 candidate pool + score. 출력: `total_budget` 개로 맞춘 최종 SAM query point.
 - Weighted/Uniform 분리 → region별 quota 배분 → region 내부 선택(quality-diversity) →
@@ -211,5 +263,6 @@ Weighted/Uniform 분리 → region별 quota 배분 → `_select_within_region`(q
   현재 규모(수천 개 component)에서 충분히 빠름 (2.4M쌍 기준 ~15ms) — 별도 spatial indexing 불필요.
 - `H3.py`의 `_validate_config`에서 `grid_spacing_medium_px`만 `< 0`(0 허용)이고 tight/context는
   `<= 0`(0 거부) — 사소한 비일관성, 아직 안 고침.
-- 다음 작업 대상: `Jitter.py` (H1/H2/H3 candidate에 bounded jitter를 적용하는 단계), 그다음
-  `Region_score.py`, `budget_controller.py` 순.
+- **`Jitter.py`: 작은 region에서 jitter 사본이 dedup에 의해 무력화되는 미해결 이슈** — 원인·수식·
+  검토한 선택지 전부 "단계별 핵심 설계 원칙" 11절에 기록. 아직 어느 선택지로 갈지 결정 안 함.
+- 다음 작업 대상: `Region_score.py`, 그다음 `budget_controller.py` 순.
