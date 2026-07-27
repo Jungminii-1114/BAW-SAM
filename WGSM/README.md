@@ -12,13 +12,13 @@ budget controller 순으로 이어지는, SAM에 넣을 point prompt를 만들�
 | 1 | SWT | `SWT.py` (`/mnt/nvme1/Jungmin/L-SWT Fusing Module/`) | ✅ 완료 |
 | 2 | Normalization | `SWT.py` 내장 (`PercentileNormDiagnostic`) | ✅ 완료 |
 | 3 | Morphology | `light_morphology.py` | ✅ 완료 |
-| 4 | CC + Component Filter | `CC.py` | 🚧 CC 추출은 완료·검증됨, Filter(component cap/border-touch 정책)는 미구현 |
-| 5 | Cross-scale Association | `conservative_crossScale_association.py` | 🚧 설계 중 (dataclass 위주로 진행, 실제 매칭 로직 미완성) |
-| 6 | Sampling Region | `sampling_region.py` | ⬜ 빈 파일 |
-| 7 | H1 candidate 생성 | `H1.py` | ⬜ 빈 파일 |
-| 8 | H2 candidate 생성 | `H2.py` | ⬜ 빈 파일 |
-| 9 | H3 candidate 생성 | `H3.py` | ⬜ 빈 파일 |
-| 10 | Jitter | `Jitter.py` | ⬜ 빈 파일 |
+| 4 | CC + Component Filter | `CC.py` | ✅ CC 추출 완료·검증됨. Filter(`ComponentFilterBuilder`: min_area/response 문턱 + component cap)도 구현·실 이미지 전/후 비교 검증됨. border-touch 정책은 `drop_border_touching` config만 존재, 기본 False로 비활성 |
+| 5 | Cross-scale Association | `conservative_crossScale_association.py` | ✅ 완료 — candidate(many-to-many) → primary(mutual-best) 2단계 + union-find 그룹화 구현·`visualize_association.py`로 검증 |
+| 6 | Sampling Region | `sampling_region.py` | ✅ 완료 — `GroupSupport`(member support를 union bbox 기준 전역 좌표로 병합), tight/medium/context `RegionBox`(margin 확장 + 이미지 경계 클리핑), representative/response-weight point 계산 구현 |
+| 7 | H1 candidate 생성 | `H1.py` | ✅ 완료 — `ClosedSupportAnalyzer`(구멍 있는 닫힌 support만 통과) + distance-transform local maxima로 interior point 생성. mock 데이터 단위 테스트 검증 |
+| 8 | H2 candidate 생성 | `H2.py` | ✅ 완료 — contour anchor 기반 q_plus/q_minus 대칭 boundary-offset point pair 생성 |
+| 9 | H3 candidate 생성 | `H3.py` | ✅ 완료 — tight/medium/context grid(`nested_box`/`ring` 두 모드) + holistic representative point, 우선순위 기반 greedy dedup + tier cap 구현. mock 데이터 단위 테스트 검증 |
+| 10 | Jitter | `Jitter.py` | ⬜ 빈 파일 — 다음 작업 대상 |
 | 11 | Region Score | `Region_score.py` | ⬜ 빈 파일 |
 | 12 | Budget Controller | `budget_controller.py` | 🚧 설계(docstring, dataclass, 메서드 시그니처)만 완료, 전부 `pass` stub |
 | 13 | Quality-Diversity 내부 선택 | `budget_controller.py`의 `_select_within_region` | ⬜ stub만 존재 |
@@ -27,8 +27,110 @@ budget controller 순으로 이어지는, SAM에 넣을 point prompt를 만들�
 | 16 | Postprocess | 없음 | ⬜ 시작 전 |
 
 시각화/디버그용 스크립트: `visualize_morphology.py`, `visualize_morphology_grid.py`,
-`visualize_cc.py` (전부 `main()` 있는 드라이버 스크립트 — 핵심 모듈들은 `main()` 없이
-Config/Builder 클래스만 노출하는 라이브러리 패턴).
+`visualize_cc.py`, `visualize_association.py`, `visualize_sampling_region.py` (전부 `main()`
+있는 드라이버 스크립트 — 핵심 모듈들은 `main()` 없이 Config/Builder 클래스만 노출하는
+라이브러리 패턴).
+
+## Config 아키텍처
+
+`config.py`(`/mnt/nvme1/Jungmin/`, WGSM 폴더 상위)가 전체 파이프라인의 중앙 config 소스다.
+각 모듈(`light_morphology.py`, `CC.py`, `conservative_crossScale_association.py`,
+`threshold.py`, `sampling_region.py`, `H1.py`, `H2.py`, `H3.py`)은 전부 다음 패턴을 쓴다:
+
+```python
+try:
+    from config import XConfig
+except Exception:  # pragma: no cover - keeps this file usable before repo wiring.
+    @dataclass
+    class XConfig:
+        ...  # config.py와 필드가 100% 동일한 fallback
+```
+
+`config.py`가 import path에 없어도(지금까지의 실제 실행 환경) fallback으로 정상 동작하고,
+경로가 연결되면 중앙 config를 그대로 쓴다. **주의**: 한 번 grep으로 확인한 결과 `config.py`의
+옛 스키마(특히 Morphology/ComponentFilter/Association/Threshold 4개)는 프로젝트 어디에서도
+실제로 읽힌 적이 없었다(`WGSMConfig()` 자체도 생성된 적 없음) — 즉 "중앙 config가 진실이고
+모듈이 거기 맞춰야 한다"가 아니라, **실제로 동작·검증된 모듈 스키마가 진실이고 `config.py`는
+그걸 그대로 반영해야 하는 쪽**이었다. 새 모듈을 config와 연결할 때도 이 방향을 기본으로 삼는다.
+
+## 모듈별 파일 설명
+
+파이프라인 단계와 파일이 항상 1:1은 아니라서(예: `budget_controller.py` 하나가 12~14번 3단계를
+전부 포함), 실제 `.py` 파일 기준으로 뭐가 들어있는지 정리한다.
+
+### `threshold.py` (7번 후반 — Binarization)
+- `ThresholdMethods`(enum): `ABSOLUTE`/`QUANTILE`/`OTSU`
+- `ThresholdConfig`: 레벨별 `tau_by_level`/`quantile_by_level` dict + 공통 기본값
+  (`default_tau`, `default_quantile`), `otsu_num_bins`, 결과가 너무 적거나 많이 뽑히면 경고할
+  `warn_min_selected_ratio`/`warn_max_selected_ratio`
+- `ThresholdBuilder`: `M_tilde_l`(SWT.py의 정규화된 response)을 받아 모드에 따라 `B_l`(binary
+  support map)로 이진화. `ThresholdDiagnostic`으로 실제 threshold 값, foreground 비율, 정상/degenerate
+  여부를 레벨마다 기록.
+
+### `light_morphology.py` (8.1 — Morphology)
+- `MorphologyMethods`(enum): `NONE`/`ISOLATED_ONLY`/`CLOSING`/`ISOLATED_THEN_CLOSING`/`OPEN_THEN_CLOSE`
+  (`OPENING` 단독 모드는 주석 처리되어 없음 — erosion이 1px 신호를 지울 위험 때문)
+- `MorphologyConfig`: `mode`, `kernel_shape`(cv2 상수), `kernel_size`, `isolated_min_area`
+- `MorphologyBuilder`: `B_l` 위에서 선택된 mode로 노이즈 제거. 실측 결론(아래 "단계별 핵심 설계
+  원칙" 참고)은 `ISOLATED_ONLY`가 가장 안전.
+
+### `CC.py` (8.3 — Connected Component + Filter)
+- `ValidationStatus`(enum): `ELIGIBLE`/`INVALID` — 구조적 유효성만 구분, signal/noise 판단 아님
+- `ConnectedComponentConfig`/`ComponentFilterConfig`: 각각 CC8 추출 설정과 post-filter 설정
+  (min area/response 문턱, `max_components_per_level` cap, `drop_border_touching`)
+- `ComponentRecord`: component 하나의 전체 feature — `support`(bbox-local mask), `bbox`(전역
+  xyxy), `contour`, geometric/response-weighted centroid, response 통계, `border_touch`,
+  `compactness`, `validation_status`
+- `ConnectedComponentBuilder`: `cv2.connectedComponentsWithStats(connectivity=8)`로 레벨 하나 안에서
+  component를 뽑고 `ComponentRecord`로 feature화
+- `ComponentFilterBuilder`: `ELIGIBLE` component 중 정책적으로 약한 것(area/response 문턱 미달,
+  cap 초과)을 추가로 제외. `validation_status`는 건드리지 않음
+
+### `conservative_crossScale_association.py` (9 — Cross-scale Association)
+- `RelationType`(enum): `PRIMARY`/`PARENT_CHILD`/`AMBIGUOUS`
+- `AssociationConfig`: IoU/centroid-distance/area-ratio 임계값, `score_weights`(iou/coverage/
+  centroid/response 가중치), `use_mutual_best`, parent-child containment 임계값
+- `CandiadateEdge`/`GroupChain`/`GroupRelation`: 각각 component 쌍 후보 edge, union-find로 묶인
+  cross-scale 그룹, 그룹-그룹 간 관계
+- `CrossScaleAssociationBuilder`: 인접 레벨(1-2, 2-3)만 매칭 → candidate(느슨한 기준) → primary
+  (mutual-best 승격) → union-find로 그룹화 → 그룹 간 parent-child/ambiguous 관계 추출
+
+### `sampling_region.py` (10 — Sampling Region)
+- `RegionTier`(enum): `TIGHT`/`MEDIUM`/`CONTEXT`, `BoxXYXY`(frozen dataclass — 좌표 4개)
+- `SamplingRegionConfig`: tier별 margin 비율, `min_margin_px`/`max_margin_px`
+- `GroupSupport`: group의 member component support를 union bbox 기준 전역 좌표로 합친 실제
+  pixel-level 지원 영역(Π_k^base) + area/response 통계
+- `SamplingRegionRecord`: region 하나의 최종 산출물 — `base_support`, tight/medium/context
+  `RegionBox`, `representative_point`/`response_weight_point`, parent/child/ambiguous group id
+- `SamplingRegionBuilder`: association 결과의 각 group마다 `GroupSupport` 구성 → margin 확장 +
+  이미지 경계 클리핑으로 3-tier `RegionBox` 생성 → 대표 좌표 계산
+
+### `H1.py` / `H2.py` / `H3.py` (12/13/14 — Candidate 생성)
+세 파일 다 `H{N}PointCandidate(x, y, quality, source_stage, region_id, group_id, metadata)`로
+shape을 통일. 각 hypothesis의 세부 로직은 아래 "단계별 핵심 설계 원칙" 7-9절 참고.
+- `H1.py`: `ClosedSupportAnalyzer` + `H1InteriorCandidateBuilder` — 닫힌(구멍 있는) support에서만
+  distance-transform local maxima로 interior point 생성
+- `H2.py`: `H2BoundaryOffsetCandidateBuilder` — contour anchor에서 대칭 q_plus/q_minus offset pair
+- `H3.py`: `H3RegionGridCandidateBuilder` — tight/medium/context grid + holistic representative point
+
+### `Jitter.py` (16 — 아직 빈 파일)
+`JitterConfig`는 `config.py`에 이미 정의됨 (bounded provisional seed cap + deterministic jitter).
+설계 방향은 "단계별 핵심 설계 원칙"에 아직 없음 — 다음 작업 대상.
+
+### `Region_score.py` (17 — 아직 빈 파일)
+`RegionScoreConfig`(`config.py`)는 `s_k = epsilon + weighted sum of normalized features`
+(response strength / cross-scale support / capped log area / closedness-compactness) 형태로
+설계만 잡혀 있음.
+
+### `budget_controller.py` (18/19 — 설계만 완료, 전부 stub)
+Weighted/Uniform 분리 → region별 quota 배분 → `_select_within_region`(quality-diversity 내부
+선택) → `_build_uniform_branch`(uniform branch) → 전역 dedup/backfill. dataclass·메서드 시그니처만
+있고 로직은 전부 `pass`.
+
+### 시각화 드라이버 (`visualize_*.py`)
+`main()`이 있는 유일한 파일들. `visualize_morphology.py`/`visualize_morphology_grid.py`/
+`visualize_cc.py`/`visualize_association.py`/`visualize_sampling_region.py` — 각 폴더의
+`README.md`(예: `CC Visualization/README.md`)에 재생성 커맨드와 관찰 수치가 정리되어 있음.
 
 ## 단계별 핵심 설계 원칙
 
@@ -63,17 +165,51 @@ Config/Builder 클래스만 노출하는 라이브러리 패턴).
 - Π_k^base(실제 픽셀 단위 영역)와 candidate sampling region(R_k)은 이 단계 책임이 아니라
   Sampling Region(6번) 몫.
 
+### 6. Sampling Region
+- `ComponentRecord.support`는 bbox-local 좌표라, group으로 묶인 member들을 그대로 겹칠 수 없음
+  (좌표 원점이 member마다 다름). member bbox들의 union bbox를 새 좌표계로 잡고, 각 member의
+  `bbox` offset만큼 로컬 support를 그 위에 붙여 OR로 합친 게 `GroupSupport.support_mask`.
+  전역 이미지 크기(H, W) 캔버스를 쓰지 않는 이유: group 실제 크기 대비 이미지 전체는 대부분
+  빈 배경이라, per-group 전체 캔버스는 메모리·연산 낭비가 큼 (수백 배 차이).
+- tight/medium/context 3개 `RegionBox`는 `base_support.bbox`를 margin만큼 확장 → 이미지 경계로
+  클리핑해서 만듦. margin_px는 `margin_ratio * max(w, h)`를 `min_margin_px`/`max_margin_px`로
+  clamp한 값.
+- `representative_point`(area-weighted centroid)와 `response_weight_point`(response_sum-weighted
+  centroid)는 group member들의 `geometric_centroid`/`response_weighted_centroid`를 각각
+  area/response_sum으로 가중평균해서 계산 (H3의 holistic point가 이 값을 그대로 재사용).
+
+### 7-9. H1 / H2 / H3 candidate 생성
+- 세 모듈 다 `H{N}PointCandidate(x, y, quality, source_stage, region_id, group_id, metadata)`로
+  shape을 통일 — 다운스트림(Jitter/Region Score)이 hypothesis 종류를 안 가리고 균일하게 다룰
+  수 있어야 하기 때문. (H3에서 `source_stage`가 `score_stage`로 오타났던 적 있음, 수정됨.)
+- **H1(interior)**: `ClosedSupportAnalyzer`가 `cv2.findContours` + `drawContours(FILLED)`로
+  support를 "닫았을 때"의 모습을 만들고, 원본 대비 늘어난 면적(`interior_area`)이 있는지로
+  "진짜 구멍이 있는 닫힌 도형인가"를 판단. `require_closed_support=True`(기본)면 구멍이 없는
+  solid blob·열린 획은 H1을 skip하고 H2/H3로 넘어감. 통과하면 distance transform의 local
+  maxima를 interior point 후보로 씀.
+- **H2(boundary offset)**: support의 외곽 contour를 따라 `anchor_min_spacing_px` 간격으로 anchor를
+  뽑고, 각 anchor에서 centroid 반대 방향(normal)으로 `offset_px`만큼 뗀 q_plus/q_minus 대칭 쌍을
+  만듦. q_plus/q_minus는 기하학적 방향 표시일 뿐 SAM positive/negative 라벨이 아님 — 둘 다
+  singleton positive로 SAM에 들어감.
+- **H3(context grid + holistic)**: tight/medium/context 각 tier bbox에 `grid_spacing_*_px` 간격
+  격자를 깔되, `sampling_mode="ring"`(기본)이면 한 단계 안쪽 tier가 이미 커버한 영역은 빼고
+  바깥 테두리 띠만 채움(중복 방지). 여기에 `representative_point`/`response_weight_point`를
+  holistic 후보로 추가. 합친 뒤 `min_candidate_spacing_px`보다 가까운 점은 greedy dedup으로
+  제거하는데, **우선순위(holistic > tight > medium > context) 순서로 입력을 넣어야** dedup에서
+  더 중요한 점이 먼저 자리를 차지함 (순서 반대로 하면 대표점이 근처 grid 점한테 밀려서 사라짐).
+
 ### 12. Budget Controller
 - 입력: region마다의 candidate pool + score. 출력: `total_budget` 개로 맞춘 최종 SAM query point.
 - Weighted/Uniform 분리 → region별 quota 배분 → region 내부 선택(quality-diversity) →
   uniform branch → 전역 dedup/backfill 순서로 설계돼 있음 (문서만, 구현 없음).
 
 ## 알려진 이슈 / 다음에 다시 볼 것
-- CC의 "Component Filter" 절반(component cap, border-touch 정책)이 아직 없음.
-- Association의 실제 매칭 로직(`_make_association`)이 비어있고, 초안에 타입/로직 버그가 여러 개
-  발견됐었음 (dataclass를 인스턴스 대신 클래스로 접근, tuple에 append, 정의 전 변수 참조 등).
 - Threshold의 quantile을 단순히 올리면 노이즈가 줄어드는 대신 **오히려 실제 구조가 여러 조각으로
   쪼개져 component 수가 늘어나는** 역설을 확인함 — 노이즈 문제는 threshold 튜닝이 아니라
   association/scoring에서 풀어야 함.
 - 파일 간 pairwise 비교(예: cross-scale IoU)는 벡터화 연산(`torchvision.ops.box_iou` 등)이면
   현재 규모(수천 개 component)에서 충분히 빠름 (2.4M쌍 기준 ~15ms) — 별도 spatial indexing 불필요.
+- `H3.py`의 `_validate_config`에서 `grid_spacing_medium_px`만 `< 0`(0 허용)이고 tight/context는
+  `<= 0`(0 거부) — 사소한 비일관성, 아직 안 고침.
+- 다음 작업 대상: `Jitter.py` (H1/H2/H3 candidate에 bounded jitter를 적용하는 단계), 그다음
+  `Region_score.py`, `budget_controller.py` 순.

@@ -31,31 +31,33 @@ class RelationType(str, Enum):
     PARENT_CHILD = "parent_child"
     AMBIGUOUS = "ambiguous"
 
-@dataclass
-class AssociationConfig:
-    """
-    candidate/primary 용 thrsehold를 따로 안 두고, `identity_iou_threshold`를 통과하면 candidate,
-    그 중 `use_mutual_best`까지 통과하면 primary로 승격시키는 구조 
-    """
-    maximum_level_gap: int                  # 인접 레벨만 매칭하기로 했으니 사실상 1로 고정하기
-    identity_iou_threshold: float           # IoU criterio for judging canddiate
-    centroids_distance_threshold: float     # distance criteria for judging candidate
-    
-    area_ratio_min: float                   # 두 Component 크기가 너무 다르면 후보에서 배체
-    area_ratio_max: float
-        
-    score_weights: tuple[float, ...]             # IoU/Containment/centroid_distance / area_ratio 종합 점수 가중치 (순서 문서화 필요)
-    use_mutual_best: bool                   # primary 승격 조건: 서로서로가 최선일 떄만
-    parent_containment_threshold: float     # group-to-group에서 parent-child로 볼 containment 기준
-    maximum_parents: int                    # 그룹 하나가 가질 수 있는 parent-child 관계상한
-    maximum_children: int
+try:
+    from config import AssociationConfig
+except Exception:  # pragma: no cover - keeps this file usable before repo wiring.
+    @dataclass
+    class AssociationConfig:
+        """
+        candidate/primary 용 thrsehold를 따로 안 두고, `identity_iou_threshold`를 통과하면 candidate,
+        그 중 `use_mutual_best`까지 통과하면 primary로 승격시키는 구조
+        """
+        maximum_level_gap: int = 1                  # 인접 레벨만 매칭하기로 했으니 사실상 1로 고정하기
+        identity_iou_threshold: float = 0.15        # IoU criterio for judging canddiate
+        centroids_distance_threshold: float = 40.0  # distance criteria for judging candidate
 
-    epsilon: float                          # Preventing 0-division
-    strict_validation: bool                 # 내부 정합성 체크 추가 실행 여부
-    min_response_similarity: float          # response_mean 유사도 게이트 (빠른 실험용)
+        area_ratio_min: float = 0.2                 # 두 Component 크기가 너무 다르면 후보에서 배체
+        area_ratio_max: float = 5.0
 
+        # IoU/Containment/centroid_distance/response 종합 점수 가중치 (iou, coverage, centroid, response), 합=1.0
+        score_weights: tuple[float, ...] = (0.4, 0.25, 0.15, 0.2)
+        use_mutual_best: bool = True                # primary 승격 조건: 서로서로가 최선일 떄만
+        parent_containment_threshold: float = 0.8   # group-to-group에서 parent-child로 볼 containment 기준
+        maximum_parents: int = 1                    # 그룹 하나가 가질 수 있는 parent-child 관계상한
+        maximum_children: int = 5
 
-    
+        epsilon: float = 1e-6                       # Preventing 0-division
+        strict_validation: bool = False             # 내부 정합성 체크 추가 실행 여부
+        min_response_similarity: float = 0.0        # response_mean 유사도 게이트 (빠른 실험용)
+
 
 @dataclass
 class CandiadateEdge:

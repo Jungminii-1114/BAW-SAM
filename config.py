@@ -10,11 +10,10 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from typing import Literal, Sequence
 
-
-def _levels_tuple(value: float, levels: int = 3) -> tuple:
-    return tuple(value for _ in range(levels))
+import cv2
 
 
 @dataclass
@@ -31,7 +30,12 @@ class WaveletCueConfig:
 
 @dataclass
 class NormalizationConfig:
-    """Section 7 / 30 (Normalization / binarization)."""
+    """Section 7 / 30 (Normalization -- percentile rescaling into M_tilde_l).
+
+    Binarization/thresholding (B_l) is a separate step -- see ThresholdConfig,
+    which mirrors threshold.py's actual per-level dict-based schema instead of
+    the tuple-based one that used to live here.
+    """
 
     normalization_mode: Literal["percentile", "minmax"] = "percentile"
     low_percentile: float = 1.0
@@ -40,51 +44,98 @@ class NormalizationConfig:
     # If (p_high - p_low) < degenerate_epsilon the level is treated as degenerate: M_tilde=0, B=0.
     degenerate_epsilon: float = 1e-6
 
-    threshold_mode: Literal["absolute", "quantile", "otsu"] = "quantile"
-    tau_l: tuple = field(default_factory=lambda: _levels_tuple(0.35))
-    threshold_quantile_l: tuple = field(default_factory=lambda: _levels_tuple(0.90))
+
+class ThresholdMethods(str, Enum):
+    ABSOLUTE = "absolute"
+    QUANTILE = "quantile"
+    OTSU = "otsu"
+
+
+@dataclass
+class ThresholdConfig:
+    """Section 7 / 30 (Thresholding / binarization). Mirrors threshold.py's
+    ThresholdBuilder input exactly -- per-level dict + default, not a fixed-length
+    tuple, since the number of SWT levels isn't hard-coded into this schema."""
+
+    mode: ThresholdMethods = ThresholdMethods.ABSOLUTE
+
+    default_tau: float = 0.35
+    tau_by_level: dict = field(default_factory=dict)
+
+    default_quantile: float = 0.90
+    quantile_by_level: dict = field(default_factory=dict)
+
+    otsu_num_bins: int = 256
+
+    warn_min_selected_ratio: float = 0.0
+    warn_max_selected_ratio: float = 0.9
+
+
+class MorphologyMethods(str, Enum):
+    NONE = "none"                       # ablation baseline
+    ISOLATED_ONLY = "isolated_only"
+    #OPENING = "opening"                 # Not-recommended: opening은 erosion이 먼저 들어가는데, wavelet detail은 erosion에 의해 신호가 지워질 위험이 큼
+    CLOSING = "closing"
+    ISOLATED_THEN_CLOSING = "isolated_then_closing"  # Recommended default 1
+    OPEN_THEN_CLOSE = "open_then_close"              # Recommended 2
 
 
 @dataclass
 class MorphologyConfig:
-    """Section 8.1. Deliberately weak by default -- large kernels can merge distinct objects."""
+    """Section 8.1. Deliberately weak by default -- large kernels can merge distinct objects.
+    Mirrors light_morphology.py's real schema: a curated `mode` instead of raw independent
+    opening/closing toggles, since raw opening risks erasing wavelet detail (see MorphologyMethods)."""
 
-    enabled: bool = True
-    remove_isolated_pixels: bool = True
-    opening_kernel_size: int = 0  # 0 disables opening
-    closing_kernel_size: int = 2  # small gap-fill only
-    save_debug_before_after: bool = False
+    mode: MorphologyMethods = MorphologyMethods.NONE
+    kernel_shape: int = cv2.MORPH_RECT
+    kernel_size: int = 3
+    isolated_min_area: int = 1
 
 
 @dataclass
 class ComponentFilterConfig:
-    """Section 8.3 (post-CC8 filtering). Applied per level."""
+    """Section 8.3 (post-CC8 filtering). Mirrors CC.py's real per-level dict + default
+    schema instead of a fixed-length tuple. No closedness field here on purpose --
+    that judgment moved to H1's ClosedSupportAnalyzer, which runs on group support,
+    not per-component (see CC.py's top docstring)."""
 
-    min_area_l: tuple = field(default_factory=lambda: _levels_tuple(4.0))
-    min_mean_response_l: tuple = field(default_factory=lambda: _levels_tuple(0.0))
-    min_summed_response_l: tuple = field(default_factory=lambda: _levels_tuple(0.0))
+    default_min_area: float = 4.0
+    min_area_by_level: dict = field(default_factory=dict)
+
+    default_min_mean_response: float = 0.0
+    min_mean_response_by_level: dict = field(default_factory=dict)
+
+    default_min_summed_response: float = 0.0
+    min_summed_response_by_level: dict = field(default_factory=dict)
+
     drop_border_touching: bool = False
-    closedness_threshold: float = 0.90
     max_components_per_level: int = 400
 
 
 @dataclass
-class CrossScaleAssociationConfig:
-    """Section 9 / 30 (Conservative cross-scale association)."""
+class AssociationConfig:
+    """Section 9 / 30 (Conservative cross-scale association). Mirrors
+    conservative_crossScale_association.py's real AssociationConfig field names.
+    Defaults below are the values already exercised in visualize_association.py /
+    visualize_sampling_region.py, not invented baselines."""
 
-    max_level_gap: int = 1
-    iou_threshold: float = 0.15
-    containment_threshold: float = 0.5
-    centroid_distance_threshold: float = 0.75  # normalized by max(diag_i, diag_j)
-    area_ratio_min: float = 0.15
-    area_ratio_max: float = 8.0
-    weight_iou: float = 0.4
-    weight_containment: float = 0.35
-    weight_centroid: float = 0.15
-    weight_area_ratio: float = 0.10
-    mutual_best_matching: bool = True
-    max_parents: int = 4
-    max_children: int = 8
+    maximum_level_gap: int = 1                      # 인접 레벨만 매칭 (사실상 1로 고정)
+    identity_iou_threshold: float = 0.15
+    centroids_distance_threshold: float = 40.0       # pixel-space, not normalized
+
+    area_ratio_min: float = 0.2
+    area_ratio_max: float = 5.0
+
+    # (iou, symmetric_coverage, centroid, response) 순서, 합=1.0
+    score_weights: tuple[float, ...] = (0.4, 0.25, 0.15, 0.2)
+    use_mutual_best: bool = True
+    parent_containment_threshold: float = 0.8
+    maximum_parents: int = 1
+    maximum_children: int = 5
+
+    epsilon: float = 1e-6
+    strict_validation: bool = False
+    min_response_similarity: float = 0.0
 
 
 @dataclass
@@ -105,9 +156,12 @@ class H1Config:
     enabled: bool = True
     require_closed_support: bool = True
     local_max_min_distance_px: float = 3.0
-    local_max_threshold_ratio: float = 0.3  # fraction of that support's max distance value
+    local_max_threshold_ratio: float = 0.3  # fraction of that support's max distance value #그 region 안에서 개별 후보점을 고를 때 쓰는 값
     candidate_cap_per_group: int = 12
     border_touch_penalty: float = 0.3
+    min_interior_area_px: int = 4
+    min_interior_max_distance_px: float = 2.0  # region 전체가 H1을 시도할 자격이 있는가?
+
 
 
 @dataclass
@@ -219,9 +273,10 @@ class WGSMConfig:
 
     wavelet: WaveletCueConfig = field(default_factory=WaveletCueConfig)
     normalization: NormalizationConfig = field(default_factory=NormalizationConfig)
+    threshold: ThresholdConfig = field(default_factory=ThresholdConfig)
     morphology: MorphologyConfig = field(default_factory=MorphologyConfig)
     component_filter: ComponentFilterConfig = field(default_factory=ComponentFilterConfig)
-    cross_scale: CrossScaleAssociationConfig = field(default_factory=CrossScaleAssociationConfig)
+    cross_scale: AssociationConfig = field(default_factory=AssociationConfig)
     regions: SamplingRegionConfig = field(default_factory=SamplingRegionConfig)
     h1: H1Config = field(default_factory=H1Config)
     h2: H2Config = field(default_factory=H2Config)

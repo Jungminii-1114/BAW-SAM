@@ -88,7 +88,7 @@ isolated_only(morphology)와의 관계:
 import cv2
 import numpy as np
 from enum import Enum
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 
@@ -266,10 +266,6 @@ class ConnectedComponentBuilder(object):
         )
 
 
-
-        
-
-
     def build(self, binary_support_map: np.ndarray, response_map: np.ndarray, level: int) -> CCLevelResult:
         H, W = binary_support_map.shape
         if binary_support_map.shape[0] != response_map.shape[0] or binary_support_map.shape[1] != response_map.shape[1]:
@@ -286,3 +282,142 @@ class ConnectedComponentBuilder(object):
             components.append(component)
 
         return CCLevelResult(level=level, num_components=len(components), components=components)
+
+
+"""
+Component Filter (8.3의 나머지 절반).
+
+CC8이 뽑은 ELIGIBLE component 중에서, "정책적으로" association 입력에서 제외할 것을
+고른다. CC8 자체의 validation_status(구조적 유효성)는 절대 건드리지 않는다 --
+INVALID component는 이 필터를 그냥 통과해서 다음 단계로 넘어가고 (association의
+_check_components가 이미 그걸 걸러내는 책임을 가지고 있으므로 중복 제거하지 않는다),
+ELIGIBLE component만 아래 정책 기준으로 추가로 걸러진다.
+
+주의 (CC.py 상단 docstring, "isolated_only와의 관계" 참고):
+    light_morphology.py가 isolated_only 모드일 때는 이미 1px 고립 노이즈를 지웠으므로,
+    여기서 min_area 문턱을 너무 공격적으로 올리면 노이즈와 실제 소형 구조의 area 분포가
+    겹치는 문제 때문에 진짜 신호까지 잘릴 위험이 있다. min_area_by_level은 반드시
+    config로만 조정하고, 이 파일에 값을 하드코딩하지 않는다.
+"""
+
+
+try:
+    from config import ComponentFilterConfig
+except Exception:  # pragma: no cover - keeps this file usable before repo wiring.
+    @dataclass
+    class ComponentFilterConfig:
+        """Section 8.3 (post-CC8 filtering). Per-level dict + 기본값으로 표현 (tuple이 아닌
+        이유: threshold.py의 ThresholdConfig와 같은 패턴 -- 레벨 개수를 스키마에 고정하지 않기 위함)."""
+
+        default_min_area: float = 4.0
+        min_area_by_level: dict = field(default_factory=dict)
+
+        default_min_mean_response: float = 0.0
+        min_mean_response_by_level: dict = field(default_factory=dict)
+
+        default_min_summed_response: float = 0.0
+        min_summed_response_by_level: dict = field(default_factory=dict)
+
+        drop_border_touching: bool = False
+        max_components_per_level: int = 400
+        # component cap에 걸렸을 때 무엇을 남길지 -- response_sum은 additive라 group으로
+        # 합쳐도 의미가 보존되므로(CC.py 상단 docstring 참고) cap 랭킹 기준으로 쓴다.
+
+
+@dataclass
+class ComponentFilterDiagnostic:
+    level: int
+    input_eligible_count: int
+    kept_count: int
+    filtered_count: int
+    filtered_component_ids: tuple  # tuple[str, ...]
+    # 사유별 집계는 배타적이지 않음 (association의 rejection_count_by_reason과 같은 이유 --
+    # 한 component가 여러 기준에 동시에 걸릴 수 있음)
+    rejection_count_by_reason: dict
+    cap_applied: bool
+    cap_removed_count: int
+
+
+class ComponentFilterBuilder(object):
+    def __init__(self, config: ComponentFilterConfig):
+        self.config = config
+        self._validate_config()
+
+    def _validate_config(self) -> None:
+        if not isinstance(self.config, ComponentFilterConfig):
+            raise ValueError(f"config must be a ComponentFilterConfig, got {self.config!r}")
+        if self.config.default_min_area < 0:
+            raise ValueError("default_min_area must be non-negative")
+        if self.config.default_min_mean_response < 0:
+            raise ValueError("default_min_mean_response must be non-negative")
+        if self.config.default_min_summed_response < 0:
+            raise ValueError("default_min_summed_response must be non-negative")
+        if self.config.max_components_per_level < 0:
+            raise ValueError("max_components_per_level must be non-negative")
+
+    def build(self, level_result: CCLevelResult) -> tuple:
+        level = level_result.level
+        min_area = self.config.min_area_by_level.get(level, self.config.default_min_area)
+        min_mean_response = self.config.min_mean_response_by_level.get(level, self.config.default_min_mean_response)
+        min_summed_response = self.config.min_summed_response_by_level.get(
+            level, self.config.default_min_summed_response
+        )
+
+        kept: list = []
+        filtered_ids: list = []
+        reason_counts: dict = {}
+        eligible_count = 0
+        survivors: list = []
+
+        for component in level_result.components:
+            if component.validation_status == ValidationStatus.INVALID:
+                kept.append(component)  # 건드리지 않음 -- association이 구조적 검증 책임을 가짐
+                continue
+
+            eligible_count += 1
+            reasons: list = []
+            if component.area < min_area:
+                reasons.append("below_min_area")
+            if component.response_mean < min_mean_response:
+                reasons.append("below_min_mean_response")
+            if component.response_sum < min_summed_response:
+                reasons.append("below_min_summed_response")
+            if self.config.drop_border_touching and component.border_touch:
+                reasons.append("border_touching")
+
+            if reasons:
+                filtered_ids.append(component.component_id)
+                for r in reasons:
+                    reason_counts[r] = reason_counts.get(r, 0) + 1
+            else:
+                survivors.append(component)
+
+        cap_applied = False
+        cap_removed_count = 0
+        if len(survivors) > self.config.max_components_per_level:
+            cap_applied = True
+            survivors_sorted = sorted(survivors, key=lambda c: c.response_sum, reverse=True)
+            keep_survivors = survivors_sorted[: self.config.max_components_per_level]
+            dropped_survivors = survivors_sorted[self.config.max_components_per_level :]
+            cap_removed_count = len(dropped_survivors)
+            for c in dropped_survivors:
+                filtered_ids.append(c.component_id)
+                reason_counts["component_cap_exceeded"] = reason_counts.get("component_cap_exceeded", 0) + 1
+            survivors = keep_survivors
+
+        kept.extend(survivors)
+
+        filtered_level_result = CCLevelResult(level=level, num_components=len(kept), components=kept)
+
+        diagnostic = ComponentFilterDiagnostic(
+            level=level,
+            input_eligible_count=eligible_count,
+            kept_count=len(survivors),
+            filtered_count=len(filtered_ids),
+            filtered_component_ids=tuple(filtered_ids),
+            rejection_count_by_reason=reason_counts,
+            cap_applied=cap_applied,
+            cap_removed_count=cap_removed_count,
+        )
+
+        return filtered_level_result, diagnostic

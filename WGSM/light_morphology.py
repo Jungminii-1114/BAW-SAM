@@ -36,24 +36,27 @@ from dataclasses import dataclass
 
 import cv2
 import numpy as np
-from enum import Enum 
+from enum import Enum
 
-class MorphologyMethods(str, Enum):
-    NONE = "none"                       # ablation baseline
-    ISOLATED_ONLY = "isolated_only"
-    #OPENING = "opening"                 # Not-recommended: opening은 erosion이 먼저 들어가는데, wavelet detail은 erosion에 의해 신호가 지워질 위험이 큼
-    CLOSING = "closing"
-    ISOLATED_THEN_CLOSING = "isolated_then_closing"  # Recommended default 1
-    OPEN_THEN_CLOSE = "open_then_close"              # Recommended 2 
+try:
+    from config import MorphologyMethods, MorphologyConfig
+except Exception:  # pragma: no cover - keeps this file usable before repo wiring.
+    class MorphologyMethods(str, Enum):
+        NONE = "none"                       # ablation baseline
+        ISOLATED_ONLY = "isolated_only"
+        #OPENING = "opening"                 # Not-recommended: opening은 erosion이 먼저 들어가는데, wavelet detail은 erosion에 의해 신호가 지워질 위험이 큼
+        CLOSING = "closing"
+        ISOLATED_THEN_CLOSING = "isolated_then_closing"  # Recommended default 1
+        OPEN_THEN_CLOSE = "open_then_close"              # Recommended 2
 
-@dataclass
-class MorphologyConfig:
-    mode: MorphologyMethods = MorphologyMethods.NONE
-    kernel_shape: int = cv2.MORPH_RECT
-    kernel_size: int = 3
-    isolated_min_area: int = 1
+    @dataclass
+    class MorphologyConfig:
+        mode: MorphologyMethods = MorphologyMethods.NONE
+        kernel_shape: int = cv2.MORPH_RECT
+        kernel_size: int = 3
+        isolated_min_area: int = 1
 
-    
+
 
 @dataclass
 class MorphologyDiagnostic:

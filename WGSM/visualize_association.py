@@ -44,6 +44,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--threshold-mode", default="quantile", choices=[m.value for m in ThresholdMethods])
     p.add_argument("--morphology-mode", default="isolated_only", choices=[m.value for m in MorphologyMethods])
     p.add_argument("--outdir", default="Association Visualization")
+    p.add_argument("--response-gate", type=float, default=0.0,
+                   help="AssociationConfig.min_response_similarity (0.0 = score only, no hard gate)")
     return p.parse_args()
 
 
@@ -176,9 +178,11 @@ def main() -> None:
 
     assoc_cfg = AssociationConfig(
         maximum_level_gap=1, identity_iou_threshold=0.15, centroids_distance_threshold=40.0,
-        area_ratio_min=0.2, area_ratio_max=5.0, score_weights=(0.5, 0.3, 0.2),
+        area_ratio_min=0.2, area_ratio_max=5.0,
+        score_weights=(0.4, 0.25, 0.15, 0.2),  # (iou, symmetric_coverage, centroid, response) 순서, 합=1.0
         use_mutual_best=True, parent_containment_threshold=0.8,
         maximum_parents=1, maximum_children=5, epsilon=1e-6, strict_validation=False,
+        min_response_similarity=args.response_gate,
     )
     builder = CrossScaleAssociationBuilder(assoc_cfg)
     result = builder.build(level_results)

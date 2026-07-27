@@ -4,26 +4,29 @@ from enum import Enum
 import numpy as np
 from typing import Dict, Optional
 
-class ThresholdMethods(str, Enum):
-    ABSOLUTE = "absolute"
-    QUANTILE = "quantile"
-    OTSU = "otsu"
+try:
+    from config import ThresholdMethods, ThresholdConfig
+except Exception:  # pragma: no cover - keeps this file usable before repo wiring.
+    class ThresholdMethods(str, Enum):
+        ABSOLUTE = "absolute"
+        QUANTILE = "quantile"
+        OTSU = "otsu"
 
-@dataclass
-class ThresholdConfig:
-    """ 한 SWT level에 적용할 threshold configuratoin settings"""
-    mode: ThresholdMethods = ThresholdMethods.ABSOLUTE
-    
-    default_tau: float = 0.35
-    tau_by_level: Dict[int, float] = field(default_factory=dict)
-    
-    default_quantile: float=0.9
-    quantile_by_level: Dict[int, float] = field(default_factory=dict)
+    @dataclass
+    class ThresholdConfig:
+        """ 한 SWT level에 적용할 threshold configuratoin settings"""
+        mode: ThresholdMethods = ThresholdMethods.ABSOLUTE
 
-    otsu_num_bins: int = 256
+        default_tau: float = 0.35
+        tau_by_level: Dict[int, float] = field(default_factory=dict)
 
-    warn_min_selected_ratio: float = 0.0
-    warn_max_selected_ratio: float = 0.9
+        default_quantile: float = 0.9
+        quantile_by_level: Dict[int, float] = field(default_factory=dict)
+
+        otsu_num_bins: int = 256
+
+        warn_min_selected_ratio: float = 0.0
+        warn_max_selected_ratio: float = 0.9
 
 @dataclass
 class ThresholdDiagnostic:
