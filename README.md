@@ -22,73 +22,20 @@ within a fixed total budget** before handing them to SAM (budget controller). Th
 ## Full Pipeline
 
 ```text
-Input image (grayscale)
-                    |
-                    v
-+--------------------------------------+
-| 1-2. SWT + Normalization             |   L-SWT Fusing Module/SWT.py
-+-------------------+------------------+
-                    |
-                    v
-+--------------------------------------+
-| 3. Threshold                         |   WGSM/threshold.py
-+-------------------+------------------+
-                    |
-                    v
-+--------------------------------------+
-| 4. Morphology                        |   WGSM/light_morphology.py
-+-------------------+------------------+
-                    |
-                    v
-+--------------------------------------+
-| 5. Connected Component + Filter      |   WGSM/CC.py
-+-------------------+------------------+
-                    |
-                    v
-+--------------------------------------+
-| 6. Cross-scale Association           |   WGSM/conservative_crossScale_association.py
-+-------------------+------------------+
-                    |
-                    v
-+--------------------------------------+
-| 7. Sampling Region                   |   WGSM/sampling_region.py
-+-------------------+------------------+
-                    |
-                    v
-                    8-10. Candidate generation -- three hypotheses run in parallel
-                    |                                     
-                    v                                     
-        +-----------+-------+-------------------+         
-        v                   v                   v         
-+----------------+  +----------------+  +----------------+
-|  H1: interior  |  |  H2: boundary  |  |  H3: context   |
-|     H1.py      |  |     H2.py      |  |     H3.py      |
-+----------------+  +----------------+  +----------------+
-        |                   |                   |         
-        +-----------+-------+-------------------+         
-                    |
-                    v
-+--------------------------------------------+
-| 11. Jitter (in progress)                   |   WGSM/Jitter.py
-+----------------------+---------------------+
-                    |
-                    v
-+--------------------------------------------+
-| 12. Region Score (planned)                 |   WGSM/Region_score.py
-+----------------------+---------------------+
-                    |
-                    v
-+--------------------------------------------+
-| 13-14. Budget Controller (design only)     |   WGSM/budget_controller.py
-+----------------------+---------------------+
-                    |
-                    v
-+--------------------------------------------+
-| 15-16. SAM + Postprocess (not started)     |
-+----------------------+---------------------+
-                    |
-                    v
-                    Final segmentation masks
+                                                                                                                                                                                   +--------------+
+                                                                                                                                                                               +---| H1: interior |---+
+                                                                                                                                                                               |   |    H1.py     |   |
+                                                                                                                                                                               |   +--------------+   |
+                                                                                                                                                                               |                      |
++-------------+    +---------------+    +--------------+    +---------------------+    +--------------+    +----------------------------------------+    +--------------------+|   +--------------+   |    +-----------------+    +---------------------------+    +------------------------------------+    +---------------------------+    +-------------+
+| Input image |--> | 1-2. SWT+Norm |--> | 3. Threshold |--> |    4. Morphology    |--> | 5. CC+Filter |--> |             6. Association             |--> | 7. Sampling Region |+---| H2: boundary |---+--> |    11. Jitter   |--> |      12. Region Score     |--> |         13-14. Budget Ctrl         |--> |        15-16. SAM +       |--> | Final masks |
+| (grayscale) |    |     SWT.py    |    | threshold.py |    | light_morphology.py |    |    CC.py     |    | conservative_crossScale_association.py |    | sampling_region.py ||   |    H2.py     |   |    | Jitter.py (WIP) |    | Region_score.py (planned) |    | budget_controller.py (design only) |    | Postprocess (not started) |    |             |
++-------------+    +---------------+    +--------------+    +---------------------+    +--------------+    +----------------------------------------+    +--------------------+|   +--------------+   |    +-----------------+    +---------------------------+    +------------------------------------+    +---------------------------+    +-------------+
+                                                                                                                                                                               |                      |
+                                                                                                                                                                               |   +-------------+   |
+                                                                                                                                                                               +---| H3: context |---+
+                                                                                                                                                                                   |    H3.py    |
+                                                                                                                                                                                   +-------------+
 ```
 
 For the up-to-date implementation status of each stage, see the
