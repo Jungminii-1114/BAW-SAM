@@ -23,45 +23,72 @@ within a fixed total budget** before handing them to SAM (budget controller). Th
 
 ```text
 Input image (grayscale)
-  │
-  ▼
-1-2. SWT + Normalization           L-SWT Fusing Module/SWT.py
-  │  Per-level M̃_l ∈ [0,1] — levels are never mixed
-  ▼
-3. Threshold                       WGSM/threshold.py
-  │  B_l (binary map)
-  ▼
-4. Morphology                      WGSM/light_morphology.py
-  │  B_l^clean
-  ▼
-5. Connected Component + Filter     WGSM/CC.py
-  │  Per-level component list
-  ▼
-6. Cross-scale Association          WGSM/conservative_crossScale_association.py
-  │  Groups G_k — structures that persist across levels
-  ▼
-7. Sampling Region                  WGSM/sampling_region.py
-  │  Group support Π_k^base + tight/medium/context regions
-  ▼
-8-10. Candidate generation — three hypotheses run in parallel
-  ├─ H1: interior   (center of an enclosed hole)      WGSM/H1.py
-  ├─ H2: boundary   (just inside/outside the contour)  WGSM/H2.py
-  └─ H3: context    (sparse grid over the surrounding) WGSM/H3.py
-  │
-  ▼
-11. Jitter                          WGSM/Jitter.py (in progress)
-  │  Small, bounded random resampling around each candidate
-  ▼
-12. Region Score                    WGSM/Region_score.py (planned)
-  │  Per-candidate score s_k
-  ▼
-13-14. Budget Controller            WGSM/budget_controller.py (design only)
-  │  Final point list, capped at total_budget
-  ▼
-15-16. SAM + Postprocess            (not started)
-  │
-  ▼
-Final segmentation masks
+                    |
+                    v
++--------------------------------------+
+| 1-2. SWT + Normalization             |   L-SWT Fusing Module/SWT.py
++-------------------+------------------+
+                    |
+                    v
++--------------------------------------+
+| 3. Threshold                         |   WGSM/threshold.py
++-------------------+------------------+
+                    |
+                    v
++--------------------------------------+
+| 4. Morphology                        |   WGSM/light_morphology.py
++-------------------+------------------+
+                    |
+                    v
++--------------------------------------+
+| 5. Connected Component + Filter      |   WGSM/CC.py
++-------------------+------------------+
+                    |
+                    v
++--------------------------------------+
+| 6. Cross-scale Association           |   WGSM/conservative_crossScale_association.py
++-------------------+------------------+
+                    |
+                    v
++--------------------------------------+
+| 7. Sampling Region                   |   WGSM/sampling_region.py
++-------------------+------------------+
+                    |
+                    v
+                    8-10. Candidate generation -- three hypotheses run in parallel
+                    |                                     
+                    v                                     
+        +-----------+-------+-------------------+         
+        v                   v                   v         
++----------------+  +----------------+  +----------------+
+|  H1: interior  |  |  H2: boundary  |  |  H3: context   |
+|     H1.py      |  |     H2.py      |  |     H3.py      |
++----------------+  +----------------+  +----------------+
+        |                   |                   |         
+        +-----------+-------+-------------------+         
+                    |
+                    v
++--------------------------------------------+
+| 11. Jitter (in progress)                   |   WGSM/Jitter.py
++----------------------+---------------------+
+                    |
+                    v
++--------------------------------------------+
+| 12. Region Score (planned)                 |   WGSM/Region_score.py
++----------------------+---------------------+
+                    |
+                    v
++--------------------------------------------+
+| 13-14. Budget Controller (design only)     |   WGSM/budget_controller.py
++----------------------+---------------------+
+                    |
+                    v
++--------------------------------------------+
+| 15-16. SAM + Postprocess (not started)     |
++----------------------+---------------------+
+                    |
+                    v
+                    Final segmentation masks
 ```
 
 For the up-to-date implementation status of each stage, see the
