@@ -305,11 +305,23 @@ class SamplingRegionBuilder:
             offset_y = my1 - union_y1
             canvas[offset_y: offset_y + (my2 - my1), offset_x: offset_x + (mx2 - mx1)] |= m.support
 
-        # sum은 그냥 더하면 되지만 mean은 area-weighted로 재계산해야 함 (CC.py의 원칙 --
-        # component별 mean의 평균을 내면 area가 다른 component끼리 왜곡됨).
+        # area는 member mask의 union(겹치는 픽셀은 1번만 카운트)인데, response_sum을 그냥
+        # 다 더하면 겹치는 픽셀이 여러 member(=여러 레벨)에 걸쳐 여러 번 더해진다. 그 상태로
+        # response_sum/area를 하면 평균이 1을 넘을 수 있고, "response 강도"와 "cross-scale
+        # 지속성"(레벨을 얼마나 많이 가로지르는가)이 뒤섞인 값이 되어버린다 (RegionScoreConfig가
+        # weight_response_strength와 weight_cross_scale_support를 별도 가중치로 나눠둔 것과
+        # 어긋남). 그래서 response_mean은 "이미 [0,1]로 정규화된 member별 response_mean"을
+        # area로 가중평균한 값으로 계산한다 -- 겹침 여부와 무관하게 항상 [0,1] 안에 있다.
+        # cross-scale 지속성은 별도 신호(예: len(set(group.levels)))로 다뤄야 하며, 여기서는
+        # 만들지 않는다 (Region_score.py 몫).
         area = int(canvas.sum())
-        response_sum = float(sum(c.response_sum for c in members))
-        response_mean = response_sum / area if area > 0 else 0.0
+        response_sum = float(sum(c.response_sum for c in members))  # 참고용 raw 합계 -- area로
+        # 정규화된 값이 아니므로 "response 강도" 특징으로 직접 쓰지 말 것.
+        member_area_total = sum(c.area for c in members)
+        if member_area_total > 0:
+            response_mean = sum(c.response_mean * c.area for c in members) / member_area_total
+        else:
+            response_mean = 0.0
 
         return GroupSupport(
             group_id=group.group_id,

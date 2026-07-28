@@ -206,7 +206,8 @@ class H2BoundaryOffsetCandidateBuilder:
                     break
 
                 anchor = contour[idx]
-                normal = self._normal_from_centroid(anchor, contour, idx, centroid)
+                normal = self._tangent_normal(contour, idx)
+                normal = self._orient_normal_outward(anchor, normal, support_mask, offset_px)
                 q_plus_xy = _clip_point(
                     x=float(x1 + anchor[0] + normal[0] * offset_px),
                     y=float(y1 + anchor[1] + normal[1] * offset_px),
@@ -323,27 +324,39 @@ class H2BoundaryOffsetCandidateBuilder:
                 next_distance = distance + spacing_px
         return selected
 
-    def _normal_from_centroid(
-        self,
-        anchor: np.ndarray,
-        contour: np.ndarray,
-        idx: int,
-        centroid: np.ndarray,
-    ) -> np.ndarray:
-        vector = anchor - centroid
-        norm = float(np.linalg.norm(vector))
-        if norm > 1e-6:
-            return (vector / norm).astype(np.float32)
-
-        prev_pt = contour[(idx - 1) % len(contour)]
-        next_pt = contour[(idx + 1) % len(contour)]
+    def _tangent_normal(self, contour: np.ndarray, idx: int) -> np.ndarray:
+        """이웃 contour 점(prev/next)으로 local tangent를 추정하고 90도 회전해서 normal을 만든다.
+        centroid 방향(반경 방향)은 원형/볼록 대칭 물체에서만 실제 경계 normal과 비슷하고,
+        오목/길쭉/비대칭/조각난 구조에서는 크게 어긋나서 q_plus/q_minus가 경계를 사이에 두고
+        나뉘지 못할 수 있다 -- 그래서 실제 경계 접선 기반으로 계산한다."""
+        n = len(contour)
+        prev_pt = contour[(idx - 1) % n]
+        next_pt = contour[(idx + 1) % n]
         tangent = next_pt - prev_pt
         tangent_norm = float(np.linalg.norm(tangent))
         if tangent_norm <= 1e-6:
+            # 이웃 점들이 사실상 같은 좌표인 축퇴 케이스 -- 임의의 기본 방향
             return np.array([1.0, 0.0], dtype=np.float32)
-
         tangent = tangent / tangent_norm
         return np.array([-tangent[1], tangent[0]], dtype=np.float32)
+
+    def _orient_normal_outward(
+        self,
+        anchor: np.ndarray,
+        normal: np.ndarray,
+        support_mask: np.ndarray,
+        offset_px: float,
+    ) -> np.ndarray:
+        """normal의 부호(방향)를 support_mask로 확인해서 +normal이 항상 바깥(support 밖)을
+        향하도록 정렬한다. tangent를 90도 회전하면 방향(부호)이 두 가지로 나올 수 있는데,
+        전체 offset을 밀어보기 전에 절반 정도만 이동한 지점이 여전히 support 안이면 방향이
+        뒤집힌 것이므로 반전한다."""
+        h, w = support_mask.shape
+        probe = anchor + normal * max(offset_px, 1.0) * 0.5
+        px, py = int(round(float(probe[0]))), int(round(float(probe[1])))
+        if 0 <= py < h and 0 <= px < w and support_mask[py, px]:
+            return -normal
+        return normal
 
     def _quality_for_anchor(
         self,

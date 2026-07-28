@@ -113,15 +113,19 @@ class H3RegionGridCandidateBuilder:
 
         holistic_points = self._holistic_candidates(region)  # 최대 2개, include_holistic_representatives=False 이면 0개
 
+        # setdefault로 넣어야 우선순위가 지켜진다 -- 그냥 대입(=)하면 같은 좌표가 여러 tier에서
+        # 나왔을 때 나중에 쓰인(=낮은 우선순위) tier가 앞서 쓰인 것을 덮어써서, dedup에서
+        # 살아남은 holistic representative가 tight/medium/context로 잘못 표시되고
+        # quality도 1.0에서 0.8/0.5/0.3으로 깎일 수 있다.
         origin: dict[tuple[float, float], dict] = {}
         for p in holistic_points:
-            origin[p] = {"tier": "representative"}
+            origin.setdefault(p, {"tier": "representative"})
         for p in tight_points:
-            origin[p] = {"tier": "tight"}
+            origin.setdefault(p, {"tier": "tight"})
         for p in medium_points:
-            origin[p] = {"tier": "medium"}
+            origin.setdefault(p, {"tier": "medium"})
         for p in context_points:
-            origin[p] = {"tier": "context"}
+            origin.setdefault(p, {"tier": "context"})
 
         # 우선순위 높은 순서로 결합 -- dedup은 먼저 온 점을 살리므로, holistic(대표점)이
         # 근처 grid 점 때문에 밀려나지 않도록 맨 앞에 둔다.

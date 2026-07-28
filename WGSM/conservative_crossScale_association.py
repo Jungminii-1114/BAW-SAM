@@ -292,6 +292,13 @@ class CrossScaleAssociationBuilder:
     
     def _build_groups(self, primary_edges: list[CandiadateEdge], all_component_ids: set[str],
                    component_level: dict[str, int]) -> list[GroupChain]:
+        # all_component_ids는 set이라 순회 순서가 PYTHONHASHSEED에 따라 프로세스마다 달라질 수
+        # 있다 (Jitter에서 hash() 대신 crc32를 쓴 것과 같은 이유). 여기서 순서가 흔들리면
+        # group_id("G00000" 등)가 프로세스마다 바뀌고, 그 group_id는 Jitter의 crc32 seed key에
+        # 그대로 들어가므로 crc32로 고정한 재현성이 통째로 무의미해진다. 그래서 정렬된 순서로만
+        # 순회하고, 최종 group_id 인덱스도 그룹의 실제 내용(정렬된 member id)으로 정렬해서 매긴다.
+        sorted_component_ids = sorted(all_component_ids)
+
         parent: dict[str, str] = {}
 
         def find(x: str) -> str:
@@ -306,19 +313,24 @@ class CrossScaleAssociationBuilder:
             if root_x != root_y:
                 parent[root_x] = root_y
 
-        for cid in all_component_ids:
+        for cid in sorted_component_ids:
             find(cid)                        # 전부 등록 (singleton도 root로 존재해야 함)
 
         for e in primary_edges:
             union(e.component_id_a, e.component_id_b)
 
         groups_by_root: dict[str, list[str]] = {}
-        for cid in all_component_ids:
+        for cid in sorted_component_ids:
             groups_by_root.setdefault(find(cid), []).append(cid)
 
+        # root 자체도 set 순회에서 나온 임의의 문자열이라 root 기준 순서는 안정적이지 않다.
+        # 그룹의 실제 내용(정렬된 member id 튜플)으로 정렬해야 프로세스와 무관하게 항상 같은
+        # 순서, 같은 group_id가 나온다.
+        member_lists_sorted = sorted(groups_by_root.values(), key=lambda ids: tuple(sorted(ids)))
+
         groups: list[GroupChain] = []
-        for idx, (root, member_ids) in enumerate(groups_by_root.items()):
-            member_ids_sorted = sorted(member_ids, key=lambda cid: component_level[cid])
+        for idx, member_ids in enumerate(member_lists_sorted):
+            member_ids_sorted = sorted(member_ids, key=lambda cid: (component_level[cid], cid))
             groups.append(GroupChain(
                 group_id=f"G{idx:05d}",
                 member_component_ids=tuple(member_ids_sorted),
@@ -344,6 +356,13 @@ class CrossScaleAssociationBuilder:
             comps_a = clean_components[level_a]   # 이미 ELIGIBLE만 걸러진 리스트
             comps_b = clean_components[level_b]
             total_candidate_pairs += len(comps_a) * len(comps_b)
+
+            if not comps_a or not comps_b:
+                # 둘 중 하나라도 비어있으면 pair 자체가 0개이니 후보 edge도 0개다.
+                # torch.tensor([])의 shape가 (0,)라서(=(0,4)가 아님) box_iou가 그대로
+                # IndexError를 낸다 -- 밋밋한 이미지/저레벨 degenerate/공격적인 threshold-filter
+                # 설정에서 실제로 발생할 수 있는 경우라 반드시 가드해야 한다.
+                continue
 
             edges, reason_counts = self._build_candidates_edges(comps_a, comps_b, level_a, level_b)
             for reason, count in reason_counts.items():

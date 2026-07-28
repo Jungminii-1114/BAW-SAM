@@ -192,12 +192,26 @@ class H3Config:
     min_candidate_spacing_px: float = 4.0
 
 
+class SeedSelectionMode(str, Enum):
+    QUALITY_ONLY = "quality_only"      # 순수 quality 내림차순 top-K (기존 동작)
+    QUALITY_SPACED = "quality_spaced"  # quality 순서로 훑되, 이미 뽑힌 seed와 너무 가까우면 스킵
+
+
 @dataclass
 class JitterConfig:
     """Section 16. Bounded provisional seeds + optional deterministic jitter."""
 
     enabled: bool = True
     provisional_seed_cap_per_group: int = 10
+    # H1/H2/H3의 quality 스케일이 서로 다르기 때문에(H1=distance-transform 연속값,
+    # H2=centroid 대비 radial ratio, H3=tier별 고정 상수), quality만으로 top-K를 뽑으면 한
+    # 가설이 통째로 밀려날 수 있다. 그래서 이 region에 실제로 존재하는 가설(source_stage)마다
+    # 최소 min_seeds_per_hypothesis개를 먼저 예약한 뒤, 남은 자리만 quality(+spacing)로 채운다.
+    min_seeds_per_hypothesis: int = 2
+    # seed 선택 방식과 spacing 값 둘 다 ablation 대상 -- 어느 조합이 Region Score/Budget
+    # Controller 단계에 더 유용한 pool을 넘기는지 아직 실측하지 않았다 (WGSM/README.md 참고).
+    seed_selection_mode: SeedSelectionMode = SeedSelectionMode.QUALITY_ONLY
+    seed_min_spacing_px: float = 6.0  # QUALITY_SPACED 모드에서만 사용
     jitter_count_per_seed: int = 2
     sigma_scale_factor: float = 0.04  # gamma_sigma applied to region diagonal d_k
     sigma_min_px: float = 1.0
@@ -214,8 +228,14 @@ class RegionScoreConfig:
     weight_response_strength: float = 0.35
     weight_cross_scale_support: float = 0.30
     weight_capped_log_area: float = 0.20
-    weight_closedness_or_compactness: float = 0.15
+    # closedness(H1의 flood-fill 기반 interior_area/filled_area)와 compactness(shape 자체의
+    # 4*pi*area/perimeter^2)는 서로 다른 신호라 하나로 합치지 않고 별도 가중치를 둔다.
+    # compactness는 CC.py가 이미 경고한 대로 작은 영역에서 픽셀 양자화 노이즈가 있어
+    # closedness보다 가중치를 낮게 둠 (둘 다 provisional, ablation 대상).
+    weight_closedness: float = 0.10
+    weight_compactness: float = 0.05
     log_area_cap: float = 12.0  # log1p(area) is clipped to this before weighting
+    total_levels: int = 3  # WaveletCueConfig.levels와 맞춰야 함 -- cross_scale_support 정규화 분모
 
 
 @dataclass
@@ -226,11 +246,11 @@ class BudgetConfig:
     uniform_fraction: float = 0.5  # lambda
     min_uniform_reserve: int = 0
     max_quota_per_region: int | None = None  # None = no explicit cap beyond capacity
-    global_dedup_radius_px: float = 3.0
+    global_dedup_radius_px: float = 3.0 # 3px 기준으로 중복 제거
 
 
 @dataclass
-class QualityDiversityConfig:
+class QualityDiversityConfig: 
     """Section 20."""
 
     alpha: float = 0.65  # weight on quality vs. (1-alpha) on spatial diversity

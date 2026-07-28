@@ -1,4 +1,5 @@
 import os
+import sys
 import cv2
 import numpy as np
 from pathlib import Path
@@ -12,6 +13,11 @@ import argparse
 from ultralytics import SAM
 from SWT import SWT_generator
 
+_WGSM_DIR = Path(__file__).resolve().parent / "WGSM"
+if str(_WGSM_DIR) not in sys.path:
+    sys.path.insert(0, str(_WGSM_DIR))
+
+from budget_controller import RegionCandidate, RegionCandidatePool  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
@@ -100,6 +106,66 @@ def draw_boxes(image, boxes, scores):
 
 def build_fixed_budget_queries():
     pass
+
+def get_diagonal(bbox: tuple[int, int, int, int]) -> float:
+    return float(np.hypot(max(0, bbox.x2 - bbox.x1), max(0, bbox.y2 - bbox.y1)))
+
+def build_region_candidate_pools(
+    regions,          # list[SamplingRegionRecord] (sampling_region.py)
+    h1_result,        # H1Result (H1.py)
+    h2_result,        # H2Result (H2.py)
+    h3_result,        # H3Result (H3.py)
+    jitter_builder,   # JitterBuilder (Jitter.py), 이미 JitterConfig로 생성돼 있어야 함
+    region_scores,    # dict[str, float] -- region_id -> s_k. Region_score.py(section 17)가
+                      # 아직 구현되지 않았으므로 호출부가 직접 계산해서 넘긴다.
+    image_shape,      # (H, W) -- Jitter가 흔든 점을 이미지 경계로 clip하는 데 필요
+
+) -> list:
+    """Base Pool 조립: H1+H2+H3 -> Jitter -> RegionCandidatePool.
+
+    파이프라인 순서 (WGSM/README.md, HANDOFF_PROMPT.md 4.2절 참고):
+        H1.candidates + H2.candidates + H3.candidates (단순 union)
+        -> JitterBuilder.build(...) (region별 seed 선별 + optional jitter + region-local dedup)
+        -> region_id로 groupby
+        -> RegionCandidate(x, y, quality, source_stage, group_id, metadata)로 변환
+        -> region_scores의 s_k를 붙여서 RegionCandidatePool로 wrap
+
+    candidates가 하나도 없는 region도 빈 리스트로 포함시킨다 (budget_controller가 그런 region을
+    starved_region으로 진단할 수 있어야 하므로, 여기서 조용히 걸러내면 안 된다).
+
+    이 함수는 pool 조립만 책임진다 -- s_k 계산(Region_score.py)이나 실제 예산 배분
+    (budget_controller.BudgetController.allocate)의 책임은 갖지 않는다.
+    """
+    all_candidates = h1_result.candidates + h2_result.candidates + h3_result.candidates
+    jitter_result = jitter_builder.build(all_candidates, regions, image_shape)
+
+    candidates_by_region: dict = {}
+    for candidate in jitter_result.candidates:
+        candidates_by_region.setdefault(candidate.region_id, []).append(candidate)
+
+    
+    pools = []
+    for region in regions:
+        region_candidates = [
+            RegionCandidate(
+                x=c.x,
+                y=c.y,
+                quality=c.quality,
+                source_stage=c.source_stage,
+                group_id=c.group_id,
+                metadata=c.metadata,
+            )
+            for c in candidates_by_region.get(region.region_id, [])
+        ]
+        pools.append(
+            RegionCandidatePool(
+                region_id=region.region_id,
+                score=region_scores.get(region.region_id, 0.0),
+                candidates=region_candidates,
+                region_diagonal=get_diagonal(region.base_support.bbox)
+            )
+        )
+    return pools
 
 
 def main():

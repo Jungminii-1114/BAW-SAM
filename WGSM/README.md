@@ -15,10 +15,10 @@ budget controller 순으로 이어지는, SAM에 넣을 point prompt를 만들�
 | 4 | CC + Component Filter | `CC.py` | ✅ CC 추출 완료·검증됨. Filter(`ComponentFilterBuilder`: min_area/response 문턱 + component cap)도 구현·실 이미지 전/후 비교 검증됨. border-touch 정책은 `drop_border_touching` config만 존재, 기본 False로 비활성 |
 | 5 | Cross-scale Association | `conservative_crossScale_association.py` | ✅ 완료 — candidate(many-to-many) → primary(mutual-best) 2단계 + union-find 그룹화 구현·`visualize_association.py`로 검증 |
 | 6 | Sampling Region | `sampling_region.py` | ✅ 완료 — `GroupSupport`(member support를 union bbox 기준 전역 좌표로 병합), tight/medium/context `RegionBox`(margin 확장 + 이미지 경계 클리핑), representative/response-weight point 계산 구현 |
-| 7 | H1 candidate 생성 | `H1.py` | ✅ 완료 — `ClosedSupportAnalyzer`(구멍 있는 닫힌 support만 통과) + distance-transform local maxima로 interior point 생성. mock 데이터 단위 테스트 검증 |
-| 8 | H2 candidate 생성 | `H2.py` | ✅ 완료 — contour anchor 기반 q_plus/q_minus 대칭 boundary-offset point pair 생성 |
-| 9 | H3 candidate 생성 | `H3.py` | ✅ 완료 — tight/medium/context grid(`nested_box`/`ring` 두 모드) + holistic representative point, 우선순위 기반 greedy dedup + tier cap 구현. mock 데이터 단위 테스트 검증 |
-| 10 | Jitter | `Jitter.py` | ✅ 완료 — quality 상위 seed 선택 + region 크기 비례 sigma로 결정론적 jitter 생성·dedup. 미해결 이슈 1건(11절 참고) |
+| 7 | H1 candidate 생성 | `H1.py` | ✅ 완료 — `ClosedSupportAnalyzer`(4-connectivity 배경 flood-fill로 진짜 닫힌 구멍만 판정) + distance-transform local maxima로 interior point 생성. 외부 리뷰로 eligibility 미사용 config·위상 폐쇄성 문제 발견·수정함(아래 "외부 리뷰로 발견된 정합성 문제" 참고) |
+| 8 | H2 candidate 생성 | `H2.py` | ✅ 완료 — contour anchor 기반 q_plus/q_minus 대칭 boundary-offset point pair 생성. 경계 normal을 tangent 기반으로 재계산하도록 수정함(외부 리뷰) |
+| 9 | H3 candidate 생성 | `H3.py` | ✅ 완료 — tight/medium/context grid(`nested_box`/`ring` 두 모드) + holistic representative point, 우선순위 기반 greedy dedup + tier cap 구현. provenance 덮어쓰기 버그 수정함(외부 리뷰) |
+| 10 | Jitter | `Jitter.py` | ✅ 완료 — 가설별 최소 예약 + quality(+spacing) seed 선택, region 크기 비례 sigma로 결정론적 jitter 생성·dedup, optional 증강/clipping/metadata 보존까지 재설계함(외부 리뷰). 미해결 이슈 1건은 그대로 남음(11절 참고) |
 | 11 | Region Score | `Region_score.py` | ⬜ 빈 파일 — 다음 작업 대상 |
 | 12 | Budget Controller | `budget_controller.py` | 🚧 설계(docstring, dataclass, 메서드 시그니처)만 완료, 전부 `pass` stub |
 | 13 | Quality-Diversity 내부 선택 | `budget_controller.py`의 `_select_within_region` | ⬜ stub만 존재 |
@@ -109,15 +109,19 @@ except Exception:  # pragma: no cover - keeps this file usable before repo wirin
 세 파일 다 `H{N}PointCandidate(x, y, quality, source_stage, region_id, group_id, metadata)`로
 shape을 통일. 각 hypothesis의 세부 로직은 아래 "단계별 핵심 설계 원칙" 7-9절 참고.
 - `H1.py`: `ClosedSupportAnalyzer` + `H1InteriorCandidateBuilder` — 닫힌(구멍 있는) support에서만
-  distance-transform local maxima로 interior point 생성
+  distance-transform local maxima로 interior point 생성. "닫혀 있다"는 판정은 4-connectivity
+  배경 flood-fill 기반(아래 "외부 리뷰로 발견된 정합성 문제" 참고)
 - `H2.py`: `H2BoundaryOffsetCandidateBuilder` — contour anchor에서 대칭 q_plus/q_minus offset pair
 - `H3.py`: `H3RegionGridCandidateBuilder` — tight/medium/context grid + holistic representative point
 
 ### `Jitter.py` (16 — 구현 완료, 미해결 이슈 1건)
-`JitterBuilder` — H1+H2+H3 후보 중 quality 상위 `provisional_seed_cap_per_group`개를 seed로
-추리고, region 크기에 비례한 `sigma_px`만큼 seed마다 결정론적으로(seed별 안정적 해시 시드)
-jitter 사본을 만든 뒤 dedup. 세부 로직·수식은 "단계별 핵심 설계 원칙" 11절 참고. **작은 region에서
-jitter가 자기 자신의 dedup에 걸려 무력화되는 미해결 이슈가 있음** (11절 하단).
+`JitterBuilder` — H1+H2+H3 후보 중 가설(source_stage)별 최소 개수를 먼저 예약하고 남는 자리를
+quality(+spacing)로 채워 `provisional_seed_cap_per_group`개까지 seed를 추린 뒤, region 크기에
+비례한 `sigma_px`만큼 seed마다 결정론적으로(seed별 안정적 해시 시드) jitter 사본을 만들고(단,
+`enabled=False`면 이 증강만 건너뜀) 이미지 경계로 clip한 뒤 dedup. 원본 H1/H2/H3 metadata는
+그대로 보존하고 `"jitter"` 키 아래에만 새 정보를 추가함. 세부 로직·수식은 "단계별 핵심 설계 원칙"
+11절, 재설계 배경은 "외부 리뷰로 발견된 정합성 문제" 참고. **작은 region에서 jitter가 자기 자신의
+dedup에 걸려 무력화되는 미해결 이슈가 있음** (11절 하단, 아직 미해결).
 
 ### `Region_score.py` (17 — 아직 빈 파일)
 `RegionScoreConfig`(`config.py`)는 `s_k = epsilon + weighted sum of normalized features`
@@ -166,6 +170,17 @@ Weighted/Uniform 분리 → region별 quota 배분 → `_select_within_region`(q
   association도 최종 signal/noise 확정을 하지 않음 — 그건 Region Score/Budget Controller 몫.
 - Π_k^base(실제 픽셀 단위 영역)와 candidate sampling region(R_k)은 이 단계 책임이 아니라
   Sampling Region(6번) 몫.
+- **group_id는 정렬된 순서로만 매김**: `_build_groups`가 component id `set`을 그냥 순회하면
+  Python의 set 순회 순서가 `PYTHONHASHSEED`에 따라 프로세스마다 달라질 수 있어서, 같은 이미지도
+  실행마다 `group_id`("G00000" 등)가 바뀔 수 있었다. Jitter의 crc32 seed key가
+  `region_id|group_id|...`를 포함하므로 이게 흔들리면 crc32로 고정한 재현성이 무의미해진다 —
+  component id를 정렬해서 union-find를 돌리고, 그룹도 내용(정렬된 member id 튜플)으로 정렬한 뒤
+  인덱스를 매기도록 수정함 (외부 리뷰로 발견, 서로 다른 `PYTHONHASHSEED`로 두 번 실행해 결과를
+  해시 비교해서 검증).
+- **빈 레벨 가드**: 어느 레벨의 eligible component가 0개면 `torch.tensor([])`의 shape가
+  `(0,)`(`(0,4)`가 아님)라 `box_iou`가 `IndexError`로 죽는다 (밋밋한 이미지·저레벨 degenerate·
+  공격적인 threshold/filter 설정에서 실제로 발생 가능). 레벨 쌍 중 하나라도 비어있으면 그 쌍은
+  skip하도록 가드를 추가함.
 
 ### 6. Sampling Region
 - `ComponentRecord.support`는 bbox-local 좌표라, group으로 묶인 member들을 그대로 겹칠 수 없음
@@ -179,37 +194,67 @@ Weighted/Uniform 분리 → region별 quota 배분 → `_select_within_region`(q
 - `representative_point`(area-weighted centroid)와 `response_weight_point`(response_sum-weighted
   centroid)는 group member들의 `geometric_centroid`/`response_weighted_centroid`를 각각
   area/response_sum으로 가중평균해서 계산 (H3의 holistic point가 이 값을 그대로 재사용).
+- **`response_mean`은 area-weighted 평균으로 계산**: `area`는 member mask의 union(겹치는 픽셀은
+  1번만 카운트)인데 예전엔 `response_sum`을 member별로 그냥 다 더해서, 겹치는 픽셀이 여러 레벨에
+  걸쳐 여러 번 더해지는 문제가 있었다 — `response_mean`이 1을 넘을 수 있고 "response 강도"와
+  "cross-scale 지속성"이 뒤섞였음. `RegionScoreConfig`가 이미 `weight_response_strength`/
+  `weight_cross_scale_support`로 이 둘을 분리해뒀으므로, `response_mean`을 이미 [0,1]인 member별
+  `response_mean`의 area 가중평균으로 바꿔서 항상 [0,1] 안에 있게 함 (외부 리뷰로 발견·수정).
 
 ### 7-9. H1 / H2 / H3 candidate 생성
 - 세 모듈 다 `H{N}PointCandidate(x, y, quality, source_stage, region_id, group_id, metadata)`로
   shape을 통일 — 다운스트림(Jitter/Region Score)이 hypothesis 종류를 안 가리고 균일하게 다룰
   수 있어야 하기 때문. (H3에서 `source_stage`가 `score_stage`로 오타났던 적 있음, 수정됨.)
-- **H1(interior)**: `ClosedSupportAnalyzer`가 `cv2.findContours` + `drawContours(FILLED)`로
-  support를 "닫았을 때"의 모습을 만들고, 원본 대비 늘어난 면적(`interior_area`)이 있는지로
-  "진짜 구멍이 있는 닫힌 도형인가"를 판단. `require_closed_support=True`(기본)면 구멍이 없는
-  solid blob·열린 획은 H1을 skip하고 H2/H3로 넘어감. 통과하면 distance transform의 local
-  maxima를 interior point 후보로 씀.
+- **H1(interior)**: `ClosedSupportAnalyzer`가 배경(`~support`)을 4-connectivity로 flood-fill해서
+  "canvas 경계와 이어지지 않는 배경 = 진짜 갇힌 구멍"을 찾고(foreground가 CC8=8-connectivity라
+  배경은 4-connectivity로 봐야 Jordan curve 의미에서 일관됨), 그 구멍을 메운 걸 `interior_area`로
+  판단. (예전엔 `findContours`+`drawContours(FILLED)`로 판단했는데, 픽셀 단위 컨투어 근사가 작은
+  틈을 다리처럼 이어서 실제로 안 닫힌 구조를 닫힌 것처럼 채우는 false positive가 있었음 — "외부
+  리뷰로 발견된 정합성 문제" 참고.) `require_closed_support=True`(기본)면 구멍이 없거나
+  `min_interior_area_px`/`min_interior_max_distance_px`에 못 미치는 region은 H1을 skip하고
+  H2/H3로 넘어감. 통과하면 distance transform의 local maxima를 interior point 후보로 쓰고,
+  region bbox가 이미지 경계에 닿아 있으면(`border_touch`) `border_touch_penalty`만큼 quality를
+  깎음.
 - **H2(boundary offset)**: support의 외곽 contour를 따라 `anchor_min_spacing_px` 간격으로 anchor를
-  뽑고, 각 anchor에서 centroid 반대 방향(normal)으로 `offset_px`만큼 뗀 q_plus/q_minus 대칭 쌍을
-  만듦. q_plus/q_minus는 기하학적 방향 표시일 뿐 SAM positive/negative 라벨이 아님 — 둘 다
-  singleton positive로 SAM에 들어감.
+  뽑고, 각 anchor에서 local boundary normal 방향으로 `offset_px`만큼 뗀 q_plus/q_minus 대칭 쌍을
+  만듦. normal은 이웃 contour 점으로 추정한 tangent를 90도 회전해서 만들고, support mask로
+  안/밖을 확인해 바깥쪽이 `+` 방향이 되도록 정렬함 (예전엔 anchor-centroid 벡터를 normal로 썼는데,
+  원형/볼록 대칭 물체에서만 실제 경계 normal과 비슷하고 오목/길쭉한 구조에서는 크게 어긋나는
+  문제가 있었음 — "외부 리뷰로 발견된 정합성 문제" 참고). q_plus/q_minus는 기하학적 방향 표시일
+  뿐 SAM positive/negative 라벨이 아님 — 둘 다 singleton positive로 SAM에 들어감.
 - **H3(context grid + holistic)**: tight/medium/context 각 tier bbox에 `grid_spacing_*_px` 간격
   격자를 깔되, `sampling_mode="ring"`(기본)이면 한 단계 안쪽 tier가 이미 커버한 영역은 빼고
   바깥 테두리 띠만 채움(중복 방지). 여기에 `representative_point`/`response_weight_point`를
   holistic 후보로 추가. 합친 뒤 `min_candidate_spacing_px`보다 가까운 점은 greedy dedup으로
   제거하는데, **우선순위(holistic > tight > medium > context) 순서로 입력을 넣어야** dedup에서
   더 중요한 점이 먼저 자리를 차지함 (순서 반대로 하면 대표점이 근처 grid 점한테 밀려서 사라짐).
+  이 우선순위를 기록하는 provenance dict도 `setdefault`로 넣어야 함 — 그냥 대입하면 좌표가 겹칠 때
+  나중(낮은 우선순위) tier가 덮어써서 tier/quality가 잘못 매겨질 수 있었음(외부 리뷰로 발견·수정).
 
 ### 11. Jitter
-- **동작**: region의 H1+H2+H3 후보 중 quality 상위 `provisional_seed_cap_per_group`개(기본 10)를
-  seed로 확정 → `sigma_px = clamp(sigma_scale_factor * diagonal(base_support.bbox), sigma_min_px,
-  sigma_max_px)`로 region 크기에 비례한 흔들림 폭 계산 → seed마다 `zlib.crc32`로 만든 안정적
-  해시를 시드로 쓰는 독립 RNG(`np.random.default_rng((random_seed, seed_hash))`)로
-  `jitter_count_per_seed`개의 정규분포 오프셋 생성 → 원본 seed가 사본보다 먼저 오도록 순서를
-  유지한 채 결합 → `local_dedup_radius_px`로 greedy dedup.
+- **동작**: region의 H1+H2+H3 후보 중, 실제로 존재하는 가설(source_stage)마다 quality 상위
+  `min_seeds_per_hypothesis`개(기본 2)를 먼저 예약하고 남는 자리를 quality(+`seed_selection_mode`
+  에 따라 spacing 고려)로 채워 `provisional_seed_cap_per_group`개(기본 10)까지 seed를 확정 →
+  `sigma_px = clamp(sigma_scale_factor * diagonal(base_support.bbox), sigma_min_px,
+  sigma_max_px)`로 region 크기에 비례한 흔들림 폭 계산 → `enabled=True`일 때만 seed마다
+  `zlib.crc32`로 만든 안정적 해시를 시드로 쓰는 독립 RNG(`np.random.default_rng((random_seed,
+  seed_hash))`)로 `jitter_count_per_seed`개의 정규분포 오프셋을 생성하고 이미지 경계로 clip →
+  원본 seed가 사본보다 먼저 오도록 순서를 유지한 채 결합 → `local_dedup_radius_px`로 greedy dedup.
+  최종 candidate의 metadata는 원본 H1/H2/H3 metadata를 그대로 물려받고 `"jitter"` 키 아래에만
+  이 단계 정보(`seed_id`/`is_seed`/`jitter_index`/`sigma_px`)를 추가함.
+- **가설별 최소 예약이 필요한 이유**: H1(distance-transform 연속값)/H2(centroid 대비 radial
+  ratio)/H3(tier별 고정 상수 0.3/0.5/0.8/1.0)는 quality 스케일이 서로 달라서, quality 하나로만
+  top-K를 뽑으면 스케일이 구조적으로 낮은 가설이 통째로 밀려날 수 있음 — 모든 가설에 같은 예산을
+  주자는 게 아니라 스케일 차이만으로 사라지지 않게 하자는 것 (외부 리뷰로 발견, 실측으로 효과
+  확인 — "외부 리뷰로 발견된 정합성 문제" 참고).
+- `enabled=False`는 jitter 증강(흔들기)만 끄고, seed 선택+dedup은 그대로 수행함 — "Optional
+  Bounded Jitter"의 optional이 provisional seed pool 전체를 가리키는 게 아니기 때문
+  (예전엔 `enabled=False`가 pool 전체를 비웠음, 외부 리뷰로 발견·수정).
 - 파이썬 내장 `hash()` 대신 `zlib.crc32`를 쓴 이유: `hash()`는 문자열에 대해 프로세스마다 값이
   달라지는 해시 무작위화(`PYTHONHASHSEED`)가 적용되어, 같은 코드를 다른 실행에서 돌리면 "결정론적"이라는
-  이름이 무색하게 다른 jitter 결과가 나올 수 있음.
+  이름이 무색하게 다른 jitter 결과가 나올 수 있음. 같은 이유로 seed 식별자도 `id(seed)`(CPython
+  메모리 주소, 프로세스마다 바뀜) 대신 `region_id|group_id|source_stage|x|y` 기반 안정적 문자열
+  키를 씀.
 
 **미해결 이슈 — 작은 region에서 jitter가 dedup에 의해 무력화됨**
 
@@ -254,6 +299,33 @@ Weighted/Uniform 분리 → region별 quota 배분 → `_select_within_region`(q
 - 입력: region마다의 candidate pool + score. 출력: `total_budget` 개로 맞춘 최종 SAM query point.
 - Weighted/Uniform 분리 → region별 quota 배분 → region 내부 선택(quality-diversity) →
   uniform branch → 전역 dedup/backfill 순서로 설계돼 있음 (문서만, 구현 없음).
+
+## 외부 리뷰로 발견된 정합성 문제 10건 — 재검증 결과
+
+H1/H2/H3/Jitter/Association/Sampling Region 코드 전체를 놓고 외부 리뷰를 받아 10개 문제(위
+각 절에 기록된 것들)를 확인하고 전부 수정했다. Base Pool/Region Score로 넘어가기 전에 먼저 처리한
+이유: 이 중 다수가 Region Score가 그대로 가져다 쓸 feature(`response_mean`, `group_id` 안정성 등)
+나 Jitter가 넘기는 pool 자체에 영향을 주기 때문에, 나중에 발견했으면 위에서 또 고쳐야 했다.
+
+실제 이미지 5장(`000000000139/285/632/724/776.jpg`)으로 전체 파이프라인을 다시 돌려서 재검증함:
+- **H1 후보가 크게 줄었다** (`000000000139.jpg` 기준 415→218개, eligible region 503개 중 26개).
+  skip 사유 대부분(442/477)이 `no_filled_interior` — 예전 contour-fill 방식이 실제로는 안 닫힌
+  구조까지 "닫힌 것처럼" 채워서 생긴 false positive가 걸러진 것으로 판단됨. 시각화로 봐도 남은
+  H1 점들은 액자처럼 실제로 닫힌 구조에만 찍힘.
+- **가설별 최소 예약(Jitter)의 효과가 숫자로 확인됨**: 이 수정 전후로 5개 이미지에 대해 seed 선택
+  실험을 다시 돌려보니, capped region 전체에서 H2의 최종 대표 개수가 3341→6565로 거의 2배 늘고
+  H3는 8759→8065로 줄었음 — "H3의 고정 quality 상수(0.8/1.0)가 H2를 top-K에서 밀어내던 문제"가
+  실측으로 완화됐음을 확인.
+- **`seed_selection_mode=quality_spaced`는 이 수정 이후에도 여전히 우세**: coverage(4x4 grid 기준)
+  0.442→0.458, region별 승패 329:49(나머지는 동률) — 가설별 최소 예약 + `quality_spaced`를 같이
+  쓰는 걸 기본으로 삼기로 함.
+- **group_id 결정론성**: 서로 다른 `PYTHONHASHSEED`로 프로세스를 두 번 띄워 group_id + member 구성을
+  해시 비교 — 완전히 동일함을 확인.
+- **region/group 개수 자체는 그대로**(예: 503개 region, singleton 437/multilevel 66) — 이번
+  수정들이 region 구조는 안 건드리고 그 안의 계산 로직만 고쳤다는 것도 확인함.
+- clip/metadata 보존/`enabled=False` 동작/region_id 타입 등은 스모크 테스트 스크립트로 assertion
+  검증함 (좌표가 항상 이미지 범위 안, `metadata["jitter"]["seed_id"]`가 문자열, 원본 H1/H2/H3
+  metadata 키가 살아있음, `enabled=False`에서도 pool이 안 비고 전부 `is_seed=True`).
 
 ## 알려진 이슈 / 다음에 다시 볼 것
 - Threshold의 quantile을 단순히 올리면 노이즈가 줄어드는 대신 **오히려 실제 구조가 여러 조각으로

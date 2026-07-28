@@ -23,6 +23,9 @@ import os
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+
+plt.rcParams["font.family"] = "Noto Sans CJK JP"  # 한글 렌더링용. 이 시스템엔 "CJK KR" 이름으로는 등록 안 됐지만
+plt.rcParams["axes.unicode_minus"] = False        # 같은 .ttc 파일이라 한글 글리프는 그대로 지원됨
 import numpy as np
 
 # SWT.py는 공백이 포함된 폴더명("L-SWT Fusing Module")에 있어서 일반 import로는
