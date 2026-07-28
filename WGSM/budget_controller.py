@@ -449,6 +449,17 @@ class BudgetController(object):
         1.0. 그런데 이건 실측으로 부작용이 확인됐다: stage 후보 수(n)가 적은 stage(H2)가
         rank 1등을 너무 쉽게 차지해서 1.0을 받아버리는 "sparse-stage 보호" 편향이 생긴다.
 
+        동점(quality가 정확히 같은) 후보는 반드시 같은 percentile을 받아야 한다 -- 그런데
+        Jitter의 jitter copy는 원본 seed의 quality를 그대로 물려받으므로(Jitter.py의
+        `quality=seed.quality`) 흔하게 같은 stage 안에 동점 그룹이 생긴다. 이걸 그냥
+        `enumerate`로 순번 매기면 Python 정렬이 stable이라 원본 리스트 순서(seed가 항상
+        자기 jitter copy보다 앞섬, `combined = seed_points + jitter_points`)대로 seed가
+        더 높은 rank를 갖고 copy들은 인위적으로 밀려서 effective_quality가 실제로 더
+        낮아져버린다 -- "quality가 나빠서"가 아니라 "리스트에서 늦게 나왔다"는 이유만으로.
+        실측으로 확인됨: 이 버그 때문에 rank_percentile 계열에서 최종 선택된
+        jitter_copy 개수가 raw 대비 1/10 수준으로 급감했었다. 그래서 동점 그룹은
+        average rank(그 그룹이 차지하는 위치들의 평균)를 공유하도록 계산한다.
+
         RANK_SHRINKAGE는 RANK_PERCENTILE의 base rank를 confidence=n/(n+tau)로
         중립값(0.5) 쪽으로 당겨서 그 편향을 완화한다: n이 작으면(=그 stage에 후보가 몇 개
         없어서 rank 1등이라는 사실 자체를 덜 믿어야 함) 0.5에 가깝게, n이 크면
@@ -483,8 +494,15 @@ class BudgetController(object):
                 base_percentile[id(group[0])] = 1.0
                 continue
             ranked = sorted(group, key=lambda c: -c.quality)  # rank 0 = 그 stage 안에서 1등
-            for rank, c in enumerate(ranked):
-                base_percentile[id(c)] = 1.0 - rank / (n - 1)
+            i = 0
+            while i < n:
+                j = i
+                while j < n and ranked[j].quality == ranked[i].quality:
+                    j += 1
+                avg_rank = (i + j - 1) / 2.0  # 동점 그룹[i, j) 전체가 이 평균 rank를 공유
+                for k in range(i, j):
+                    base_percentile[id(ranked[k])] = 1.0 - avg_rank / (n - 1)
+                i = j
 
         if mode == StageQualityNormalization.RANK_PERCENTILE:
             return base_percentile, stage_pool_size

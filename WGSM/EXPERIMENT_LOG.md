@@ -39,15 +39,19 @@ stage pool size(n)가 아니라 이미지 전체 기준 stage별 global 통계�
 `compare_baseline_variants.py`로 5개 캐노니컬 이미지에 대해 7개 named variant를 실행한
 평균값 (이미지당). 전부 `budget-controller-checkpoint-2` 코드 기준, `total_budget=128`.
 
+**주의**: 아래 표는 rank_percentile tie-break 버그 수정(이 파일 뒷부분 "`rank_percentile`
+tie-break 버그 수정" 절 참고) 이후의 최신 수치로 갱신됨. 최초 기록 당시의 원본 수치와
+그 차이는 그 절의 "tie fix 전/후 비교" 표에 남겨뒀다.
+
 | variant | weighted | uniform | backfill | H1 | H2 | H3 | jit_seed | jit_copy | nn_mean(px) | cov_radius(px) | shortfall |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | UniformOnly-128 | 0.0 | 128.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 41.1 | 46.2 | 0.0 |
 | WeightedOnly-128-raw | 126.8 | 0.0 | 1.2 | 23.4 | 12.2 | 92.4 | 102.6 | 25.4 | 21.5 | 124.3 | 0.0 |
 | Hybrid-64W64U-MNone-raw | 63.8 | 64.0 | 0.2 | 17.0 | 2.6 | 44.2 | 48.8 | 15.0 | 29.9 | 67.5 | 0.0 |
 | Hybrid-64W64U-M32-raw | 63.6 | 64.0 | 0.4 | 15.0 | 3.2 | 45.4 | 41.8 | 21.8 | 28.3 | 66.8 | 0.0 |
-| Hybrid-64W64U-M32-rank_percentile | 64.0 | 64.0 | 0.0 | 9.0 | 31.4 | 23.6 | 62.8 | 1.2 | 28.3 | 65.7 | 0.0 |
-| Hybrid-64W64U-M24-rank_percentile | 63.8 | 64.0 | 0.2 | 10.4 | 25.4 | 28.0 | 60.6 | 3.2 | 27.8 | 66.8 | 0.0 |
-| Hybrid-64W64U-MNone-rank_percentile | 63.2 | 64.0 | 0.8 | 4.8 | 30.0 | 28.4 | 61.6 | 1.6 | 29.6 | 67.2 | 0.0 |
+| Hybrid-64W64U-M32-rank_percentile | 63.8 | 64.0 | 0.2 | 11.4 | 16.6 | 35.8 | 44.4 | 19.4 | 27.2 | 66.2 | 0.0 |
+| Hybrid-64W64U-M24-rank_percentile | 63.8 | 64.0 | 0.2 | 11.6 | 19.0 | 33.2 | 42.2 | 21.6 | 27.3 | 67.7 | 0.0 |
+| Hybrid-64W64U-MNone-rank_percentile | 63.8 | 64.0 | 0.2 | 10.0 | 6.2 | 47.6 | 50.8 | 13.0 | 29.6 | 67.5 | 0.0 |
 
 관찰:
 - `shortfall`은 전 variant 0 -- budget invariant(정확히 128개)는 항상 유지됨.
@@ -55,15 +59,63 @@ stage pool size(n)가 아니라 이미지 전체 기준 stage별 global 통계�
   더 노골적으로 드러남. `cov_radius`도 124.3px로 가장 나쁨(공간적으로 덜 퍼짐) -- uniform
   branch가 없으니 당연하지만, "weighted만으로는 커버리지가 나쁘다"는 걸 수치로 확인.
 - `UniformOnly-128`는 `nn_mean`/`cov_radius`가 제일 균등(41.1/46.2) -- FPS가 의도대로 작동.
-- **`jit_copy`가 rank_percentile 계열에서 급감**(raw 계열 15~25 -> rank_percentile 계열
-  1.2~3.2). 즉 stage-local rank 정규화가 켜지면 거의 항상 "그 stage/region의 원본 seed"만
-  뽑히고 jitter로 흔들어 만든 사본은 거의 안 뽑힘 -- 아직 원인 미조사, 다음에 볼 것.
-- `Hybrid-64W64U-MNone-rank_percentile`은 H1이 4.8/64(7.5%)까지 떨어짐 -- quota=1
-  상태에서 rank_percentile을 켜면 H1이 가장 크게 손해 보는 stage로 보임(M>=32에서는
-  9~10.4로 덜 떨어짐).
+- `rank_percentile` 계열의 `jit_copy`(13.0~21.6)는 tie fix 이후 raw 계열(15.0~21.8)과
+  비슷한 수준으로 정상 범위에 들어옴.
+- H3 dominance 감소는 tie fix 이후 처음 측정보다 약해짐 -- `MNone`은 47.6/64(raw
+  44.2와 거의 같음), `M32`/`M24`만 확실히 낮음(35.8/33.2). H2는 여전히 raw 대비
+  크게 높음(6.2~19.0 vs raw 2.6~3.2) -- "H2 sparse-stage bonus" 가설은 fix 이후에도
+  유효.
+
+## `rank_percentile` tie-break 버그 수정 (checkpoint-2 이후)
+
+**원인 확인됨**: `_effective_quality()`의 rank_percentile 계산이 `enumerate(sorted(...))`로
+순번을 매겨서, quality가 정확히 같은 후보들도 리스트 순서에 따라 서로 다른(순차적으로
+낮아지는) percentile을 받고 있었다. 이게 실제로 문제가 되는 경우 두 가지:
+
+1. **Jitter copy**: `Jitter.py`가 jitter copy에 원본 seed의 quality를 그대로 물려주므로
+   (`quality=seed.quality`) 같은 stage 안에서 seed와 그 copy들이 항상 동점이다. 그런데
+   `combined = seed_points + jitter_points`라 seed가 항상 리스트에서 먼저 나오고, stable
+   sort가 그 순서를 그대로 tie-break로 써버려서 seed는 높은 rank, copy들은 인위적으로
+   낮은 rank를 받았다 -- quality가 나빠서가 아니라 "리스트에서 늦게 나와서".
+2. **H3의 tier 상수**: H3 quality는 `0.3/0.5/0.8/1.0` 같은 고정 tier 값이라, 한 region
+   안에 같은 tier의 후보가 여러 개 있는 게 흔하다. 이것도 같은 이유로 순차적으로
+   깎여나가고 있었다 -- 진짜 동점인데 순서 때문에 손해를 본 것.
+
+**수정**: `_effective_quality()`에서 동점 그룹은 그 그룹이 차지하는 위치들의 평균(average
+rank)을 공유하도록 변경 (`base_percentile` 계산 부분, `budget_controller.py`의
+`_effective_quality`). 단위 테스트로 검증: quality가 같은 후보 3개 + 다른 값 1개를
+넣었을 때 동점 3개가 정확히 같은 effective_quality를 받는 것 확인.
+
+### tie fix 전/후 비교 (5개 이미지 평균, rank_percentile 계열만)
+
+| variant | 시점 | H1 | H2 | H3 | jit_seed | jit_copy |
+|---|---|---:|---:|---:|---:|---:|
+| Hybrid-64W64U-M32-rank_percentile | 전 | 9.0 | 31.4 | 23.6 | 62.8 | 1.2 |
+| Hybrid-64W64U-M32-rank_percentile | 후 | 11.4 | 16.6 | 35.8 | 44.4 | 19.4 |
+| Hybrid-64W64U-M24-rank_percentile | 전 | 10.4 | 25.4 | 28.0 | 60.6 | 3.2 |
+| Hybrid-64W64U-M24-rank_percentile | 후 | 11.6 | 19.0 | 33.2 | 42.2 | 21.6 |
+| Hybrid-64W64U-MNone-rank_percentile | 전 | 4.8 | 30.0 | 28.4 | 61.6 | 1.6 |
+| Hybrid-64W64U-MNone-rank_percentile | 후 | 10.0 | 6.2 | 47.6 | 50.8 | 13.0 |
+
+**`jit_copy`는 가설대로 회복됨** (1.2~3.2 -> 13.0~21.6, raw 계열의 15.0~21.8과 비슷한
+수준). 버그가 실재했고 고쳐졌다는 게 확인됨.
+
+**그런데 이걸로 "rank_percentile이 H3 dominance를 줄인다"는 이전 결론이 약해졌다.**
+tie fix는 H3의 tier-상수 동점 그룹에도 똑같이 적용되는데, 이 경우엔 반대 방향으로
+작동한다: 이전에는 같은 tier(예: 최고 tier=1.0)에 묶인 H3 후보 여러 개 중 리스트
+순서상 하나만 높은 percentile을 받고 나머지는 인위적으로 깎였는데, tie fix 후에는
+그 그룹 전체가 똑같이 높은 percentile을 공유한다. 그 결과 H3 비중이 다시 올라갔다
+(M32: 23.6->35.8, MNone: 28.4->47.6 -- MNone은 사실상 raw의 44.2와 거의 같아짐).
+즉 이전 측정치가 보여준 "H3 dominance 감소분"의 상당 부분은 이 버그의 부산물이었고,
+진짜 rank_percentile의 효과는 그보다 작다. H1이 완화된 것(특히 MNone: 4.8->10.0)은
+이 fix의 순수한 긍정적 효과로 보인다 -- 같은 이유(동점 억울한 순번 밀림)가 H1의
+작은 후보군에서도 발생했었기 때문.
+
+**갱신된 결론**: `rank_percentile`은 여전히 H1/H2에 어느 정도 기회를 주지만(특히 H2는
+여전히 raw 대비 5~10배 높음), H3 dominance 감소 효과는 처음 측정했던 것보다 약하다.
+"H2 sparse-stage bonus" 가설은 fix 이후에도 유효(H2가 raw 대비 압도적으로 높음).
 
 ### 다음에 볼 것
-- `jit_copy` 급감의 원인 조사 (rank_percentile이 diversity 항과 상호작용해서 생기는 효과인지).
 - "Hybrid-TopKRegion" 이름은 config.py 주석에는 반영됐지만 WGSM/README.md에는 아직 없음.
 - SAM 연동 후: GT hit recall, small/medium/large recall, IoU@0.5/0.75 recall, unique GT hit
   count, redundancy, runtime -- 이 표의 7개 variant를 그대로 재사용해서 비교.
