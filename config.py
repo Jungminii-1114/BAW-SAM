@@ -218,6 +218,12 @@ class JitterConfig:
     sigma_max_px: float = 12.0
     random_seed: int = 0
     local_dedup_radius_px: float = 3.0
+    # region_diagonal이 local_dedup_radius_px의 이 배수 이하면 jitter 증강 자체를 명시적으로
+    # 건너뛴다(seed는 그대로 통과). 작은 region은 sigma_min_px만큼만 흔들어도 dedup 반경 안에
+    # 들어와 거의 다 제거되는데, 그때 우연히 살아남는 건 seed에서 유난히 멀리 튄(=물체 밖으로
+    # 나갔을 위험이 큰) outlier뿐이라 확률적 dedup에 맡기지 않고 아예 생성을 안 하는 쪽을 택함.
+    # provisional -- 실측(여러 이미지의 diagonal 분포)으로 재조정할 대상.
+    min_diagonal_dedup_multiple: float = 2.0
 
 
 @dataclass
@@ -240,35 +246,62 @@ class RegionScoreConfig:
 
 @dataclass
 class BudgetConfig:
-    """Section 18 / 19 / 30."""
-
     total_budget: int = 128
     uniform_fraction: float = 0.5  # lambda
     min_uniform_reserve: int = 0
     max_quota_per_region: int | None = None  # None = no explicit cap beyond capacity
     global_dedup_radius_px: float = 3.0 # 3px 기준으로 중복 제거
+    # None(기본)이면 지금까지의 동작 그대로: capacity>0인 region 전부가 largest-remainder
+    # 경쟁에 참여하고, weighted_budget이 region 수보다 훨씬 작으면 그 결과로 상위 region들만
+    # quota=1을 받는(="Hybrid-TopKRegion" 정책) 모양이 됨 -- 이건 의도한 top-K 선택이 아니라
+    # 반올림의 부산물이다. max_active_regions(M)를 M < weighted_budget으로 명시적으로 주면,
+    # score 상위 M개 region으로만 active를 미리 제한해서 각 region이 평균 weighted_budget/M개
+    # (M이 작을수록 여러 개)를 받게 되고, 그래야 Quality-Diversity의 diversity 항이
+    # quota>=2인 region에서 실제로 작동한다. 기본값은 None(현재 동작 보존)이고, 첫 ablation은
+    # M=32로 sanity check 후 M=24로 좁혀본다 (WGSM/README.md 참고).
+    max_active_regions: int | None = None
+
+
+class StageQualityNormalization(str, Enum):
+    RAW = "raw"                      # H1/H2/H3 quality를 그대로 비교 (기존 동작)
+    RANK_PERCENTILE = "rank_percentile"  # 같은 source_stage 안에서의 percentile rank로 바꿔서 비교
+    # RANK_PERCENTILE의 부작용(실측): stage 후보 수(n)가 적은 stage(H2)가 rank 1등을 너무 쉽게
+    # 차지해서 1.0을 받아버리는 "sparse-stage 보호" 편향이 생김 -- n==1이면 무조건 1.0인 게
+    # 특히 심하다. RANK_SHRINKAGE는 confidence=n/(n+tau)로 그 rank를 0.5(중립) 쪽으로
+    # 얼마나 믿을지 조절한다: n이 작으면 rank 1등이어도 0.5에 가깝게 당겨지고, n이 크면
+    # rank_percentile과 거의 같아진다. stage 간 raw quality 절대 스케일은 다시 섞지 않는다
+    # (그러면 H3가 다시 올라옴) -- 순전히 "그 stage의 rank 1등이라는 사실을 얼마나 신뢰할지"만
+    # 조절하는 empirical-Bayes 스타일 보정.
+    RANK_SHRINKAGE = "rank_shrinkage"
 
 
 @dataclass
-class QualityDiversityConfig: 
-    """Section 20."""
-
+class QualityDiversityConfig:
     alpha: float = 0.65  # weight on quality vs. (1-alpha) on spatial diversity
     deterministic_tie_break: bool = True
+    # H1(distance-transform 연속값)/H2(centroid 대비 radial ratio)/H3(tier별 고정 상수)는
+    # quality 스케일이 서로 달라서, region 내부에서 quality를 직접 비교하면 절대값이 큰 stage가
+    # 구조적으로 유리해진다 (실측: H3가 weighted 선택의 60~73%를 차지함, max_active_regions만으로는
+    # 거의 안 줄어드는 것도 확인됨 -- 이건 quota regime 문제가 아니라 candidate quality 문제라서
+    # 별도 레버가 필요하다). RANK_PERCENTILE은 같은 source_stage 안에서 quality를 내림차순
+    # rank로 바꿔 [0,1] 선형 percentile로 재매핑한다: n==1이면 1.0(그 stage의 유일한 후보를
+    # 죽이지 않음), n>1이면 1등=1.0/꼴등=0.0으로 선형 보간. _select_within_region()에서만
+    # 쓰이고(quota 배분은 region score 기준이라 영향 없음) FinalQuery.quality 필드 자체는
+    # 항상 raw 값을 보존한다 -- 이건 선택 우선순위에만 쓰이는 임시 계산값이다.
+    stage_quality_normalization: StageQualityNormalization = StageQualityNormalization.RAW
+    # RANK_SHRINKAGE 전용. tau가 클수록 더 많은 stage 후보(n)가 있어야 rank를 온전히 신뢰한다
+    # (confidence=n/(n+tau)). provisional -- ablation 대상.
+    stage_rank_shrinkage_tau: float = 4.0
 
 
 @dataclass
 class UniformBranchConfig:
-    """Section 22."""
-
     border_margin_px: float = 8.0
     dense_lattice_oversample: float = 4.0  # how many extra candidate lattice points vs B_u
 
 
 @dataclass
 class SAMConfig:
-    """Section 24 / 25 / 30."""
-
     checkpoint: str = "sam2.1_l.pt"
     multimask_output: bool = True
     device: str | None = None  # None -> let ultralytics auto-select
@@ -276,8 +309,6 @@ class SAMConfig:
 
 @dataclass
 class PostprocessConfig:
-    """Section 26 / 27 / 30."""
-
     pred_iou_thresh: float = 0.5
     stability_thresh: float = 0.75
     min_mask_area_px: int = 16

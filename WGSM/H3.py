@@ -77,7 +77,7 @@ class H3RegionGridCandidateBuilder:
         if self.config.grid_spacing_tight_px <= 0:
             raise ValueError("grid_spacing_tight_px must be a positive number.")
         
-        if self.config.grid_spacing_medium_px <0 :
+        if self.config.grid_spacing_medium_px <= 0:
             raise ValueError("grid_spacing_medium_px must be a positive number.")
     
         if self.config.grid_spacing_context_px <= 0:

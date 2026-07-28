@@ -45,6 +45,7 @@ except Exception:
         sigma_max_px: float = 12.0
         random_seed: int = 0
         local_dedup_radius_px: float = 3.0
+        min_diagonal_dedup_multiple: float = 2.0
 
 @dataclass(frozen=True)
 class JitterPointCandidate:
@@ -71,6 +72,10 @@ class JitterRegionDiagnostic:
     sigma_px: float
     skipped: bool
     reason: Optional[str]
+    # jitter 증강 자체가 이 region에서 건너뛰어졌는지와 그 이유. None이면 정상적으로 흔들었다는
+    # 뜻. "jitter_disabled"(config 전역 off)와 "region_too_small_for_jitter"(E+, 아래 참고)를
+    # 구분해서 남긴다 -- skipped(=candidates 자체가 없음)와는 다른 개념이라 별도 필드로 둔다.
+    augmentation_skipped_reason: Optional[str] = None
 
 @dataclass(frozen=True)
 class JitterResult:
@@ -99,7 +104,7 @@ class JitterBuilder:
             raise ValueError("jitter_count_per_seed must be a non-negative number.")
         
         for name in ["sigma_scale_factor", "sigma_min_px", "sigma_max_px", "local_dedup_radius_px",
-                     "seed_min_spacing_px"]:
+                     "seed_min_spacing_px", "min_diagonal_dedup_multiple"]:
             value = getattr(self.config, name)
             if not isinstance(value, (int, float)):
                 raise ValueError(f"{name} must be numeric, but we got {type(value)}")
@@ -113,9 +118,7 @@ class JitterBuilder:
             raise ValueError("random seed must be an integer.")
 
 
-    def _build_for_region(
-        self, region: SamplingRegionRecord, candidates: list, image_shape: tuple[int, int]
-    ) -> tuple[list[JitterPointCandidate], JitterRegionDiagnostic]:
+    def _build_for_region(self, region: SamplingRegionRecord, candidates: list, image_shape: tuple[int, int]) -> tuple[list[JitterPointCandidate], JitterRegionDiagnostic]:
         # 1) candidates가 비어있으면 즉시 skipped=True 진단 반환 (reason="no_input_candidates")
         # 2) _select_seeds로 provisional_seed_cap_per_group개까지 seed 추리기 (가설별 최소 예약 포함)
         # 3) _region_diagonal(region)으로 이 region의 크기(대각선) 계산 -> sigma_px 산출
@@ -150,17 +153,36 @@ class JitterBuilder:
         diagonal = self._region_diagonal(region)
         sigma_px = float(np.clip(self.config.sigma_scale_factor * diagonal, self.config.sigma_min_px, self.config.sigma_max_px))
 
+        # E+: 확률적 dedup에 맡기지 않고, 이 region이 애초에 흔들 만한 크기인지 먼저 명시적으로
+        # 판단한다. sigma_min_px 바닥에 눌린 작은 region은 jitter 사본이 거의 다
+        # local_dedup_radius_px 안에 들어와 제거되는데(Rayleigh 분포), 그때 우연히 살아남는
+        # 사본은 seed에서 유난히 멀리 튄(=물체 밖으로 나갔을 위험이 큰) outlier뿐이다. 그러니
+        # "대부분 제거되지만 위험한 꼬리만 통과"하는 상태보다는, 아예 이 region에서는 증강을
+        # 안 하는 쪽이 낫다고 보고 명시적으로 skip한다.
+        min_diagonal_for_jitter = self.config.min_diagonal_dedup_multiple * self.config.local_dedup_radius_px
+        augmentation_skipped_reason: Optional[str] = None
+        apply_jitter = self.config.enabled
+        if not self.config.enabled:
+            augmentation_skipped_reason = "jitter_disabled"
+        elif diagonal <= min_diagonal_for_jitter:
+            apply_jitter = False
+            augmentation_skipped_reason = "region_too_small_for_jitter"
+
         seed_points: list[tuple[float, float]] = []
         jitter_points: list[tuple[float, float]] = []
         for seed in seeds:
             seed_points.append((seed.x, seed.y))
-            origin[(seed.x, seed.y)] = {"seed": seed, "is_seed": True, "jitter_index": None}
-            if not self.config.enabled:
+            # setdefault: 좌표가 우연히 겹치면(예: clip으로 다른 seed의 jitter와 같은 자리로
+            # 몰리는 경우) 먼저 온(=dedup에서 살아남을 우선순위가 높은) 쪽의 provenance를
+            # 지켜야 한다. 그냥 대입하면 나중에 쓴 게 덮어써서 dedup 결과(먼저 온 게 생존)와
+            # metadata(나중에 쓴 게 남음)가 서로 어긋날 수 있다 (H3의 origin dict와 같은 함정).
+            origin.setdefault((seed.x, seed.y), {"seed": seed, "is_seed": True, "jitter_index": None})
+            if not apply_jitter:
                 continue
             for idx, (jx, jy) in enumerate(self._jitter_seed(seed, sigma_px=sigma_px)):
                 jx, jy = self._clip_to_image(jx, jy, image_shape)
                 jitter_points.append((jx, jy))
-                origin[(jx, jy)] = {"seed": seed, "is_seed": False, "jitter_index": idx}
+                origin.setdefault((jx, jy), {"seed": seed, "is_seed": False, "jitter_index": idx})
 
         combined = seed_points + jitter_points
         final_points = self._dedupe_points(combined, self.config.local_dedup_radius_px)
@@ -203,6 +225,7 @@ class JitterBuilder:
             sigma_px=sigma_px,
             skipped=False,
             reason=None,
+            augmentation_skipped_reason=augmentation_skipped_reason,
         )
         return result, diagnostic
 

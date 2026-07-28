@@ -116,8 +116,13 @@ from Region_score import RegionScoreResult, RegionScoreRecord
 
 
 try:
-    from config import BudgetConfig, QualityDiversityConfig, UniformBranchConfig
+    from config import BudgetConfig, QualityDiversityConfig, UniformBranchConfig, StageQualityNormalization
 except Exception:
+    class StageQualityNormalization(str, Enum):
+        RAW = "raw"
+        RANK_PERCENTILE = "rank_percentile"
+        RANK_SHRINKAGE = "rank_shrinkage"
+
     @dataclass
     class BudgetConfig:
         total_budget: int = 128
@@ -125,11 +130,14 @@ except Exception:
         min_uniform_reserve: int = 0
         max_quota_per_region: int | None = None
         global_dedup_radius_px: float = 3.0
+        max_active_regions: int | None = None
 
     @dataclass
     class QualityDiversityConfig:
         alpha: float = 0.65
         deterministic_tie_break: bool = True
+        stage_quality_normalization: StageQualityNormalization = StageQualityNormalization.RAW
+        stage_rank_shrinkage_tau: float = 4.0
 
     @dataclass
     class UniformBranchConfig:
@@ -178,6 +186,11 @@ class FinalQuery:
     source: str               # "weighted" | "uniform" | "backfill"
     region_id: Optional[str]  # uniform은 None
     quality: float
+    # H1/H2/H3/Jitter provenance -- 이게 없으면 최종 결과를 감사(audit)할 방법이 없다
+    # (예: H3 representative가 구조적으로 유리한지, jitter 원본/사본 비율이 어떤지 등을
+    # 확인 못 함, 외부 리뷰로 발견). uniform-origin 점은 H1/H2/H3에서 온 게 아니므로 None.
+    source_stage: Optional[str] = None   # "H1" | "H2" | "H3" | None(uniform)
+    metadata: Optional[dict] = None      # RegionCandidate.metadata를 그대로 물려받음
 
 
 @dataclass
@@ -186,15 +199,32 @@ class BudgetAllocationDiagnostic:
     weighted_budget: int
     uniform_budget: int
 
-    region_quota: Dict[str, str]
+    region_quota: Dict[str, int]
     starved_regions: List[str]
     capacity_capped_regions: List[str]
     redistributed_count: int
 
+    # max_active_regions(M) 진단: capacity>0인 region 중 실제로 largest-remainder 경쟁에
+    # 참여한 개수(active_region_count)와, score가 낮아 M-cut으로 아예 배제된 region들
+    # (inactive_due_to_max_active_regions) -- starved_regions와는 원인이 다르다(예산이
+    # 부족해서 0을 받은 게 아니라 애초에 경쟁에 넣어주지 않은 것).
+    active_region_count: int
+    inactive_due_to_max_active_regions: List[str]
+
     uniform_candidates_generated: int
     uniform_candidates_selected: int
 
+    # dedup_removed_count는 절차 5(weighted+uniform 합친 뒤의 global dedup)만 센다.
+    # weighted_internal_dedup_removed_count는 그 전에 weighted 내부에서 자체 dedup으로
+    # 제거된 개수 -- 원인(weighted-weighted 충돌 vs weighted-uniform 충돌)을 구분해서
+    # 남겨야 나중에 "139번에서 제거된 1개가 사실 weighted끼리의 충돌이었다" 같은 걸
+    # diagnostic만 보고도 알 수 있다 (외부 리뷰로 발견).
+    weighted_internal_dedup_removed_count: int
     dedup_removed_count: int
+    # backfill_count = uniform_backfill_count + region_backfill_count. 어느 leftover pool에서
+    # 채워졌는지도 구분해서 남긴다 (절차 5의 backfill 우선순위: uniform 먼저 -> region 다음).
+    uniform_backfill_count: int
+    region_backfill_count: int
     backfill_count: int
     final_shortfall: int
 
@@ -210,8 +240,15 @@ class BudgetController(object):
         self.uniform_config = uniform_config
         self._validate_config()
 
+    def _validate_config(self) -> None:
+        self._validate_budget_config()
+        self._validate_quality_diversity_config()
+        self._validate_uniform_config()
+
     def _is_number(self, value) -> bool:
-        return isinstance(value, (int, float)) and math.isfinite(value)
+        # bool은 int의 서브클래스라 isinstance(True, int)가 True다 -- 숫자 검사에서 실수로
+        # bool을 통과시키지 않도록 명시적으로 제외한다 (외부 리뷰로 발견).
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
     def _validate_budget_config(self) -> None:
         cfg = self.budget_config
@@ -244,6 +281,12 @@ class BudgetController(object):
         if cfg.global_dedup_radius_px < 0:
             raise ValueError("BudgetConfig.global_dedup_radius_px must be nonnegative.")
 
+        if cfg.max_active_regions is not None:
+            if not isinstance(cfg.max_active_regions, int):
+                raise ValueError("BudgetConfig.max_active_regions must be None or an int.")
+            if cfg.max_active_regions <= 0:
+                raise ValueError("BudgetConfig.max_active_regions must be positive when set.")
+
     def _validate_quality_diversity_config(self) -> None:
         cfg = self.quality_diversity_config
 
@@ -254,7 +297,21 @@ class BudgetController(object):
 
         if not isinstance(cfg.deterministic_tie_break, bool):
             raise ValueError("QualityDiversityConfig.deterministic_tie_break must be bool.")
-    
+
+        if cfg.stage_quality_normalization not in (
+            StageQualityNormalization.RAW, StageQualityNormalization.RANK_PERCENTILE, StageQualityNormalization.RANK_SHRINKAGE
+        ):
+            raise ValueError(
+                f"QualityDiversityConfig.stage_quality_normalization must be a StageQualityNormalization, "
+                f"got {cfg.stage_quality_normalization!r}"
+            )
+
+        if cfg.stage_quality_normalization == StageQualityNormalization.RANK_SHRINKAGE:
+            if not self._is_number(cfg.stage_rank_shrinkage_tau):
+                raise ValueError("QualityDiversityConfig.stage_rank_shrinkage_tau must be a finite number.")
+            if cfg.stage_rank_shrinkage_tau <= 0:
+                raise ValueError("QualityDiversityConfig.stage_rank_shrinkage_tau must be positive.")
+
     def _validate_uniform_config(self) -> None:
         cfg = self.uniform_config
 
@@ -286,9 +343,12 @@ class BudgetController(object):
         if n == 0 or total_target <= 0:
             return [0] * n
         total_sum = sum(values)
+        if total_sum <= 0:
+            # s_k가 전부 0/음수뿐이면 비율 계산 자체가 안 되니(0-division) 균등 분배로 fallback
+            base, extra = divmod(total_target, n)
+            return [base + (1 if i < extra else 0) for i in range(n)]
         scaled = [(v / total_sum) * total_target for v in values]
 
-        #floored = [list(s) for s in scaled]
         floored = [math.floor(s) for s in scaled]
         remainder = total_target - sum(floored)
 
@@ -298,7 +358,6 @@ class BudgetController(object):
         return floored
     
 
-    # --- 절차 2 ---
     def _allocate_region_quotas(self, regions: List[RegionCandidatePool], weighted_budget: int) -> Tuple[Dict[str, int], BudgetAllocationDiagnostic]:
         """    
         2) Region별 quota 배분 (weighted_budget을 region들에게 나눔)
@@ -328,7 +387,20 @@ class BudgetController(object):
         capped_ids: set = set()
         redistributed_count = 0
         remaining = weighted_budget
+        # capacity가 0인 region은 애초에 candidate가 없으니 M-cut을 적용할 이전 단계에서부터
+        # 후보에서 제외한다 -- score가 높아도 뽑을 candidate가 없으면 active slot을 낭비한다.
         active = [rid for rid in capacity if effective_cap[rid] > 0]
+
+        max_active = self.budget_config.max_active_regions
+        inactive_due_to_cap: List[str] = []
+        if max_active is not None and len(active) > max_active:
+            # (-score, region_id) 결정론적 정렬 -- 동점 score여도 매 실행마다 같은 M개가
+            # 뽑히도록 region_id를 2차 키로 둔다.
+            ranked = sorted(active, key=lambda rid: (-score[rid], rid))
+            active = ranked[:max_active]
+            inactive_due_to_cap = sorted(ranked[max_active:])
+        active_region_count = len(active)
+
         is_first_round = True
 
         while remaining > 0 and active:
@@ -355,91 +427,193 @@ class BudgetController(object):
 
         starved_ids = [rid for rid in capacity if quota[rid] == 0]
 
-        info = {"starved_regions": starved_ids, "capacity_capped_regions": sorted(capped_ids), "redistributed_count": redistributed_count, "leftover_for_uniform": remaining}
+        info = {
+            "starved_regions": starved_ids,
+            "capacity_capped_regions": sorted(capped_ids),
+            "redistributed_count": redistributed_count,
+            "leftover_for_uniform": remaining,
+            "active_region_count": active_region_count,
+            "inactive_due_to_max_active_regions": inactive_due_to_cap,
+        }
 
         return quota, info
 
-    def _select_within_region(self, pool: RegionCandidatePool, quota: int,) -> List[FinalQuery]:
+    def _effective_quality(self, candidates: List[RegionCandidate]) -> Tuple[Dict[int, float], Dict[int, int]]:
+        """source_stage별 quality 스케일 불일치를 보정한 "선택용" quality를 계산한다.
+
+        RAW면 raw quality를 그대로 쓴다(기존 동작 -- H3처럼 절대 스케일이 큰 stage가
+        구조적으로 유리해짐, 실측 dominance 60~73%).
+
+        RANK_PERCENTILE은 같은 source_stage 안에서만 내림차순 rank를 매겨 [0,1]로
+        재매핑한다 -- 1등=1.0, 꼴등=0.0, n==1이면(그 stage의 유일한 후보를 죽이지 않도록)
+        1.0. 그런데 이건 실측으로 부작용이 확인됐다: stage 후보 수(n)가 적은 stage(H2)가
+        rank 1등을 너무 쉽게 차지해서 1.0을 받아버리는 "sparse-stage 보호" 편향이 생긴다.
+
+        RANK_SHRINKAGE는 RANK_PERCENTILE의 base rank를 confidence=n/(n+tau)로
+        중립값(0.5) 쪽으로 당겨서 그 편향을 완화한다: n이 작으면(=그 stage에 후보가 몇 개
+        없어서 rank 1등이라는 사실 자체를 덜 믿어야 함) 0.5에 가깝게, n이 크면
+        RANK_PERCENTILE과 거의 같아진다. stage 간 raw quality 절대 스케일은 다시 섞지
+        않는다 -- 그러면 H3가 다시 유리해진다(RAW가 원래 문제였던 이유 그대로).
+
+        id(candidate) -> value 매핑을 반환하는 이유는 RegionCandidate가 hashable/eq
+        오버라이드가 없어서 객체 동일성으로만 안전하게 조회할 수 있기 때문이다 -- 이
+        딕셔너리는 같은 pool.candidates 리스트 내에서만 유효하다. 두 번째 반환값
+        (stage_pool_size)은 진단용: "그 stage에 후보가 몇 개나 있었길래 이 점수를
+        받았는지"를 FinalQuery.metadata에 남겨서, normalization 전후 비교 시 "quality가
+        실제로 좋아서 뽑힘"과 "stage가 희소해서 보호받음"을 구분할 수 있게 한다.
         """
-        _allocate_region_quotas()가 이 region에 분배한 quota만큼 pool.candidates 중에서 quality 높고 서로 공간적으로 퍼져있는 점들을 뽑는 것이 목적이다.
+        by_stage: Dict[str, List[RegionCandidate]] = {}
+        for c in candidates:
+            by_stage.setdefault(c.source_stage, []).append(c)
+
+        stage_pool_size: Dict[int, int] = {}
+        for group in by_stage.values():
+            for c in group:
+                stage_pool_size[id(c)] = len(group)
+
+        mode = self.quality_diversity_config.stage_quality_normalization
+        if mode == StageQualityNormalization.RAW:
+            effective_quality = {id(c): c.quality for c in candidates}
+            return effective_quality, stage_pool_size
+
+        base_percentile: Dict[int, float] = {}
+        for group in by_stage.values():
+            n = len(group)
+            if n == 1:
+                base_percentile[id(group[0])] = 1.0
+                continue
+            ranked = sorted(group, key=lambda c: -c.quality)  # rank 0 = 그 stage 안에서 1등
+            for rank, c in enumerate(ranked):
+                base_percentile[id(c)] = 1.0 - rank / (n - 1)
+
+        if mode == StageQualityNormalization.RANK_PERCENTILE:
+            return base_percentile, stage_pool_size
+
+        # RANK_SHRINKAGE
+        tau = self.quality_diversity_config.stage_rank_shrinkage_tau
+        effective_quality = {}
+        for c in candidates:
+            cid = id(c)
+            n = stage_pool_size[cid]
+            confidence = n / (n + tau)
+            effective_quality[cid] = confidence * base_percentile[cid] + (1 - confidence) * 0.5
+        return effective_quality, stage_pool_size
+
+    def _select_within_region(self, pool: RegionCandidatePool, quota: int) -> Tuple[List[FinalQuery], List[FinalQuery]]:
         """
-        
-        #  Region 하나에 대한 연산만 수행 할 예정
-        selected = []
+        _allocate_region_quotas()가 이 region에 분배한 quota만큼 pool.candidates 중에서 quality 높고
+        서로 공간적으로 퍼져있는 점들을 뽑는 것이 목적이다.
+
+        반환: (선택된 FinalQuery 리스트, 못 뽑힌 나머지를 quality 내림차순으로 정리한 leftover).
+        leftover는 _global_dedup_and_backfill의 region_leftover(절차 5, "다음 순위 region
+        candidate")로 그대로 쓰인다 -- quota=0이라 아예 못 뽑은 region도 pool.candidates 전체가
+        leftover가 돼야 backfill 재료에서 안 빠진다.
+        """
+        effective_quality, stage_pool_size = self._effective_quality(pool.candidates)
+
+        def to_leftover_queries(candidates) -> List[FinalQuery]:
+            ranked = sorted(candidates, key=lambda c: -effective_quality[id(c)])
+            return [
+                FinalQuery(x=c.x, y=c.y, source="weighted", region_id=pool.region_id, quality=c.quality,
+                           source_stage=c.source_stage,
+                           metadata={**c.metadata, "stage_pool_size": stage_pool_size[id(c)]})
+                for c in ranked
+            ]
+
+        if quota <= 0:
+            return [], to_leftover_queries(pool.candidates)
+
+        selected: List[RegionCandidate] = []
         remaining = list(pool.candidates)
+
         alpha = self.quality_diversity_config.alpha
         tie_break = self.quality_diversity_config.deterministic_tie_break
+        region_diagonal = pool.region_diagonal
 
-
-        while len(selected) < quota:
-            best_candidate, best_score = None, -1
-            #for candidate_point in pool.candidates:
-            for candidate_point in remaining:
-                q = candidate_point.quality
-                if selected:
-                    distnace = min(distnace(candidate_point, s) for s in selected)
-                    diversity = min(distnace / pool.region_diagonal, 1.0)
-                else:
-                    diversity = 1.0      # 아직 아무도 안뽑혔을 때는 1.0
-                score = alpha  * q(1-alpha) * diversity(candidate_point, selected)
-                if score > best_score:
-                    best_candidate, best_score = candidate_point, score
-            selected.append(best_candidate)
-            remaining.remove(best_candidate)
-                
-
-        for candidate_point in pool.candidates:
-            # quality 순서로 + 공간적으로 퍼져있는 거 정렬 필요 
-            # 공간적으로 퍼져있는 정도 -> diversity(c, selected) = min(distance(c, s) for s in selected) / region_diagonal
-            diversity(candidate_point, selected) = min(distnace(candidate_point, s) for s in selected )
-
-
-
-
-    def _pick_best(self, remaining, selected, region_diagonal):
-        alpha = self.quality_diversity_config.alpha
-
-        def diversity(c):
+        def diversity(candidate_point):
             if not selected:
                 return 1.0
-            d = min(math.hypot(c.x - s.x, c.y - s.y) for s in selected)
-            return min(d / region_diagonal, 1.0)
+            distance = min(math.hypot(candidate_point.x - s.x, candidate_point.y - s.y) for s in selected)
+            return min(distance / max(region_diagonal, 1e-8), 1.0)
 
-        def score(c):
-            return alpha * c.quality + (1 - alpha) * diversity(c)
+        def score(candidate_point):
+            return alpha * effective_quality[id(candidate_point)] + (1 - alpha) * diversity(candidate_point)
 
-        if self.quality_diversity_config.deterministic_tie_break:
-            # score 내림차순으로 정렬하되, 동점이면 좌표(x, y) 오름차순으로 -- 입력 순서와
-            # 무관하게 항상 같은 후보가 뽑히도록 명시적인 규칙을 둔다.
-            return min(remaining, key=lambda c: (-score(c), c.x, c.y))
-        else:
-            return max(remaining, key=lambda c: score(c))  # 동점 처리가 리스트 순서에 암묵적으로 의존
+        while len(selected) < quota and remaining:
+            if tie_break:
+                best = min(remaining, key=lambda candidate_point: (-score(candidate_point), candidate_point.x, candidate_point.y))
+            else:
+                best = max(remaining, key=lambda candidate_point : score(candidate_point))
+            selected.append(best)
+            remaining.remove(best)
 
+        selected_queries = [
+            FinalQuery(x=c.x, y=c.y, source="weighted", region_id=pool.region_id, quality=c.quality,
+                       source_stage=c.source_stage,
+                       metadata={**c.metadata, "stage_pool_size": stage_pool_size[id(c)]})
+            for c in selected
+        ]
+        return selected_queries, to_leftover_queries(remaining)
 
+    def _farthest_point_order(self, points: List[Tuple[float, float]]) -> List[Tuple[float, float]]:
+        """모든 점을 farthest-point sampling(FPS) 순서로 정렬해서 반환한다 (결정론적).
 
-    def _build_uniform_branch(self, image_shape: Tuple[int, int], uniform_budget: int, already_selected: List[FinalQuery], ) -> List[FinalQuery]:
+        매 스텝마다 "지금까지 뽑힌 점들과의 최소 거리가 가장 먼" 점을 greedy로 하나씩 추가한다
+        -- 이렇게 하면 앞에서부터 몇 개를 잘라도 그 부분집합 자체가 2차원상 고르게 퍼진다.
+        시작점은 좌표로 정렬한 뒤 첫 번째를 고정으로 써서(=난수 없이) 항상 같은 결과가 나오게
+        하고, 동점 처리도 매 스텝 좌표 기준으로 고정한다.
+        """
+        if not points:
+            return []
+        pts = sorted(points)
+        order = [pts[0]]
+        remaining = pts[1:]
+        min_dist = [math.hypot(p[0] - order[0][0], p[1] - order[0][1]) for p in remaining]
+
+        while remaining:
+            idx = max(range(len(remaining)), key=lambda i: (min_dist[i], -remaining[i][1], -remaining[i][0]))
+            best = remaining.pop(idx)
+            min_dist.pop(idx)
+            order.append(best)
+            for i, p in enumerate(remaining):
+                d = math.hypot(p[0] - best[0], p[1] - best[1])
+                if d < min_dist[i]:
+                    min_dist[i] = d
+
+        return order
+
+    def _build_uniform_branch(self, image_shape: Tuple[int, int], uniform_budget: int, already_selected: List[FinalQuery]) -> Tuple[List[FinalQuery], dict]:
         """
         already_selected: Wavelet Branch로 이미 채운 점들 위에 또다시 중복으로 배치하지 않도록 방지한다.
+
+        반환: (uniform_budget개로 다운샘플된 FinalQuery 리스트, info). info는
+        {"generated_count": 다운샘플 전 촘촘한 격자 개수, "leftover": 다운샘플에서 잘려나간
+        나머지(다음 순위 격자점)를 FinalQuery로 감싼 것} -- leftover는
+        _global_dedup_and_backfill의 uniform_leftover(절차 5, "다음 순위 uniform 격자점")로
+        그대로 쓰인다.
         """
         if uniform_budget <= 0:
-            return []
-    
+            return [], {"generated_count": 0, "leftover": []}
+
         h, w = image_shape
         margin = self.uniform_config.border_margin_px
-        xmin, ymin = self.uniform_config.border_margin_px
+        xmin, ymin = margin, margin
 
         ymax = h - margin
         xmax = w - margin
 
         target_dense_count = max(uniform_budget * self.uniform_config.dense_lattice_oversample, 1)
         area = max(xmax - xmin, 0) * max(ymax - ymin, 0)
+        if area <= 0:
+            # 이미지가 margin*2보다 작아서 uniform을 깔 영역 자체가 없음 (spacing_px=0이면
+            # np.arange(step=0)이 죽는다) -- 이 경우 uniform 후보 없이 그냥 빈 걸로 반환.
+            return [], {"generated_count": 0, "leftover": []}
         spacing_px = math.sqrt(area / target_dense_count) if target_dense_count > 0 else margin
 
         x_edges = np.arange(xmin, xmax, spacing_px)
         y_edges = np.arange(ymin, ymax, spacing_px)
         grid_x, grid_y = np.meshgrid(x_edges, y_edges)
 
-        #points = np.column_stack([grid_x.ravel(), grid_y.ravel()])
         dense_points = list(zip(grid_x.ravel().tolist(), grid_y.ravel().tolist()))
 
         dedup_radius = self.budget_config.global_dedup_radius_px
@@ -448,22 +622,189 @@ class BudgetController(object):
             if all(math.hypot(x - fq.x, y - fq.y) >= dedup_radius for fq in already_selected)
         ]
 
-        # uniform_budget개로 결정론적 다운샘플 (고정 stride)
+        # uniform_budget개로 결정론적 다운샘플. row-major로 펼친 뒤 고정 stride로 뽑으면(예전
+        # 방식) 거의 모든 행이 살아남고 각 행 안에서만 걸러져서 가로:세로 간격이
+        # dense_lattice_oversample배만큼 어긋난다(실측 확인됨, 4:1) -- "uniform"이라는 이름과
+        # 다르게 2차원상 비등방적인 격자가 됐었다. farthest-point sampling(FPS)으로 대체해서
+        # 2차원상 실제로 고르게 퍼지도록 한다. 다운샘플에서 밀린 나머지는 FPS를 계속 이어간
+        # 순서 그대로 leftover_coords로 넘겨서 backfill의 "다음 순위"로 쓴다.
         if len(filtered) <= uniform_budget:
             sampled = filtered
+            leftover_coords = []
         else:
-            stride = len(filtered) / uniform_budget
-            sampled = [filtered[int(i * stride)] for i in range(uniform_budget)]
+            ordered = self._farthest_point_order(filtered)
+            sampled = ordered[:uniform_budget]
+            leftover_coords = ordered[uniform_budget:]
 
-        return [FinalQuery(x=x, y=y, source="uniform", region_id=None, quality=0.0) for x, y in sampled]
+        uniform_queries = [FinalQuery(x=x, y=y, source="uniform", region_id=None, quality=0.0) for x, y in sampled]
+        uniform_leftover = [
+            FinalQuery(x=x, y=y, source="uniform", region_id=None, quality=0.0) for x, y in leftover_coords
+        ]
+
+        return uniform_queries, {"generated_count": len(dense_points), "leftover": uniform_leftover}
 
 
-    def _global_dedup_and_backfill(self, weighted: List[FinalQuery], uniform: List[FinalQuery], total_budget: int) -> Tuple[List[FinalQuery], int, int]:
+    def _dedup_within(
+        self, queries: List[FinalQuery], dedup_px: float
+    ) -> Tuple[List[FinalQuery], List[FinalQuery]]:
+        """같은 branch 안에서 서로 dedup_px보다 가까운 점은 quality 높은 쪽만 남긴다.
+
+        weighted branch를 uniform branch 생성보다 먼저 이걸로 자체 dedup해야 한다 -- 안 그러면
+        uniform이 "곧 global dedup에서 어차피 지워질 weighted loser" 주변까지 미리 피해가서,
+        정작 그 자리 근처가 아무 점도 없이 비게 된다. (외부 리뷰로 발견)
+        반환: (살아남은 것, 제거된 것 -- 제거된 것도 quality가 나쁘지 않았을 수 있어 backfill
+        재료로 재활용한다.)
+        """
+        ordered = sorted(queries, key=lambda p: (-p.quality, p.y, p.x))
+        selected: List[FinalQuery] = []
+        removed: List[FinalQuery] = []
+        for fq in ordered:
+            if any(math.hypot(fq.x - s.x, fq.y - s.y) < dedup_px for s in selected):
+                removed.append(fq)
+            else:
+                selected.append(fq)
+        return selected, removed
+
+    def _validate_regions(self, regions: List[RegionCandidatePool]) -> None:
+        """중복 region_id, non-finite score/좌표/quality/region_diagonal을 미리 걸러낸다.
+        정상 파이프라인이라면 안 나올 값들이지만, 방어 없이 통과시키면 조용히 total_budget
+        불변식이 깨지거나(중복 id) diversity 계산에서 0-division이 나므로(외부 리뷰로 발견)
+        여기서 명시적으로 막는다."""
+        seen_ids = set()
+        for r in regions:
+            if r.region_id in seen_ids:
+                raise ValueError(f"Duplicate region_id in input regions: {r.region_id!r}")
+            seen_ids.add(r.region_id)
+            if not self._is_number(r.score):
+                raise ValueError(f"RegionCandidatePool.score must be a finite number, region_id={r.region_id!r}")
+            if not self._is_number(r.region_diagonal) or r.region_diagonal < 0:
+                raise ValueError(
+                    f"RegionCandidatePool.region_diagonal must be a nonnegative finite number, "
+                    f"region_id={r.region_id!r}"
+                )
+            for c in r.candidates:
+                if not (self._is_number(c.x) and self._is_number(c.y) and self._is_number(c.quality)):
+                    raise ValueError(f"RegionCandidate has non-finite x/y/quality, region_id={r.region_id!r}")
+
+    def _global_dedup_and_backfill(self,weighted: List[FinalQuery], uniform: List[FinalQuery], total_budget: int, uniform_leftover: Optional[List[FinalQuery]] = None, region_leftover: Optional[List[FinalQuery]] = None) -> Tuple[List[FinalQuery], int, int, int]:
         """
         local dedup은 Jitter.py에서 수행하였으며, 현 단계에서 수행하는 dedup은 global dedup이다.
         weighted branch와 uniform branch, 또는 서로 다른 region 후보가 너무 가까우면 제거한다.
+
+        uniform_leftover / region_leftover: 각각 _build_uniform_branch가 uniform_budget에 못
+        들어가고 버린 dense lattice 점, _select_within_region이 quota에 못 들어가고 남긴
+        candidate를 "다음 순위"대로 이미 정렬해서 넘겨받는다 (allocate()가 그 두 함수를 호출한
+        뒤 leftover를 모아 넘겨주는 역할을 맡는다). 여기서는 그 순서를 그대로 소비만 한다.
         """
-        
+        # Dedup 이후 total budget보다 적어졌을 때 (1) Uniform 다음 순위 격자점 ->(2) 잘려나갔던
+        # region candidate 다음 순위 순으로 backfill. 그래도 부족하면 final_shortfall로 남기고
+        # 억지로 채우지 않음 (final_shortfall 자체는 allocate()가 total_budget과 비교해서 채움).
+        dedup_px = self.budget_config.global_dedup_radius_px
+        uniform_leftover = uniform_leftover or []
+        region_leftover = region_leftover or []
+
+        # weighted가 uniform보다 우선권을 갖고(quality 기반 signal이 안전망보다 신뢰도 높다는
+        # 정책), 그 안에서는 quality 내림차순으로 정렬한다 -- dedup이 "먼저 온 것이 이기는"
+        # greedy라, 이 정렬 순서 자체가 "겹치면 점수가 높은 쪽만 남긴다"(절차 5)를 구현하는
+        # 방법이 된다. deterministic_tie_break와 같은 이유로 y, x를 tie-break로 추가.
+        ordered = sorted(
+            weighted + uniform,
+            key=lambda p: (0 if p.source == "weighted" else 1, -p.quality, p.y, p.x),
+        )
+
+        def too_close(fq: FinalQuery, pool: List[FinalQuery]) -> bool:
+            return any(math.hypot(fq.x - s.x, fq.y - s.y) < dedup_px for s in pool)
+
+        selected: List[FinalQuery] = []
+        for fq in ordered:
+            if not too_close(fq, selected):
+                selected.append(fq)
+
+        dedup_removed_count = len(ordered) - len(selected)
+
+        # Backfill: (a) uniform 다음 순위 -> (b) region 다음 순위. 방금 dedup에서 밀려난 점
+        # (ordered엔 있었지만 selected엔 없는 점)은 정의상 이미 selected의 누군가와 dedup_px
+        # 보다 가깝다고 판정난 점이라 다시 넣어도 즉시 또 걸린다 -- 그래서 backfill 재료는
+        # 애초에 weighted/uniform에 들어있지 않았던 leftover pool에서만 가져온다.
+        # uniform_backfill_count/region_backfill_count로 어느 pool에서 채워졌는지 구분해서 남긴다.
+        uniform_backfill_count = 0
+        region_backfill_count = 0
+        for leftover_pool, counter_name in ((uniform_leftover, "uniform"), (region_leftover, "region")):
+            if len(selected) >= total_budget:
+                break
+            for fq in leftover_pool:
+                if len(selected) >= total_budget:
+                    break
+                if too_close(fq, selected):
+                    continue
+                selected.append(
+                    FinalQuery(x=fq.x, y=fq.y, source="backfill", region_id=fq.region_id, quality=fq.quality,
+                               source_stage=fq.source_stage, metadata=fq.metadata)
+                )
+                if counter_name == "uniform":
+                    uniform_backfill_count += 1
+                else:
+                    region_backfill_count += 1
+
+        return selected, dedup_removed_count, uniform_backfill_count, region_backfill_count
+
 
     def allocate(self, regions: List[RegionCandidatePool], image_shape: Tuple[int, int]) -> Tuple[List[FinalQuery], BudgetAllocationDiagnostic]:
-        pass
+        self._validate_regions(regions)
+
+        weighted_budget, uniform_budget = self._split_weighted_uniform(self.budget_config.total_budget)
+
+        quota, info = self._allocate_region_quotas(regions, weighted_budget)
+        uniform_budget += info["leftover_for_uniform"]
+
+        weighted_queries: List[FinalQuery] = []
+        region_leftover: List[FinalQuery] = []
+        for pool in regions:
+            region_quota = quota.get(pool.region_id, 0)
+            selected, leftover = self._select_within_region(pool, region_quota)
+            weighted_queries.extend(selected)
+            region_leftover.extend(leftover)
+
+        # weighted 내부에서 먼저 dedup -- 안 그러면 uniform branch가 "곧 아래에서 global dedup에
+        # 걸려 지워질 weighted loser" 주변까지 미리 피해가서, 정작 그 자리 근처가 아무도 없이
+        # 비어버릴 수 있다 (외부 리뷰로 발견). 제거된 점도 quality 자체는 나쁘지 않았을 수
+        # 있으니 region_leftover 맨 앞에 넣어서 backfill 재료로 재활용한다.
+        dedup_px = self.budget_config.global_dedup_radius_px
+        weighted_queries, weighted_internal_removed = self._dedup_within(weighted_queries, dedup_px)
+        region_leftover = weighted_internal_removed + region_leftover
+
+        uniform_queries, uniform_info = self._build_uniform_branch(image_shape, uniform_budget, weighted_queries)
+
+        final_queries, dedup_removed_count, uniform_backfill_count, region_backfill_count = self._global_dedup_and_backfill(
+            weighted_queries, uniform_queries, self.budget_config.total_budget,
+            uniform_leftover=uniform_info["leftover"], region_leftover=region_leftover,
+        )
+        weighted_internal_dedup_removed_count = len(weighted_internal_removed)
+
+        # 방어: 여기까지 왔는데도(예: 우연히 통과한 중복 region_id 등) total_budget을 넘기면
+        # quality 우선순위(이미 정렬된 순서)를 유지한 채로 잘라서 출력 계약을 강제한다.
+        if len(final_queries) > self.budget_config.total_budget:
+            final_queries = final_queries[: self.budget_config.total_budget]
+
+        final_shortfall = self.budget_config.total_budget - len(final_queries)
+        diagnostic = BudgetAllocationDiagnostic(
+            total_budget=self.budget_config.total_budget,
+            weighted_budget=weighted_budget,
+            uniform_budget=uniform_budget,
+            region_quota=quota,
+            starved_regions=info["starved_regions"],
+            capacity_capped_regions=info["capacity_capped_regions"],
+            redistributed_count=info["redistributed_count"],
+            active_region_count=info["active_region_count"],
+            inactive_due_to_max_active_regions=info["inactive_due_to_max_active_regions"],
+            uniform_candidates_generated=uniform_info["generated_count"],
+            uniform_candidates_selected=len(uniform_queries),
+            weighted_internal_dedup_removed_count=weighted_internal_dedup_removed_count,
+            dedup_removed_count=dedup_removed_count,
+            uniform_backfill_count=uniform_backfill_count,
+            region_backfill_count=region_backfill_count,
+            backfill_count=uniform_backfill_count + region_backfill_count,
+            final_shortfall=final_shortfall,
+        )
+
+        return final_queries, diagnostic

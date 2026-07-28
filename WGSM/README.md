@@ -18,11 +18,11 @@ budget controller 순으로 이어지는, SAM에 넣을 point prompt를 만들�
 | 7 | H1 candidate 생성 | `H1.py` | ✅ 완료 — `ClosedSupportAnalyzer`(4-connectivity 배경 flood-fill로 진짜 닫힌 구멍만 판정) + distance-transform local maxima로 interior point 생성. 외부 리뷰로 eligibility 미사용 config·위상 폐쇄성 문제 발견·수정함(아래 "외부 리뷰로 발견된 정합성 문제" 참고) |
 | 8 | H2 candidate 생성 | `H2.py` | ✅ 완료 — contour anchor 기반 q_plus/q_minus 대칭 boundary-offset point pair 생성. 경계 normal을 tangent 기반으로 재계산하도록 수정함(외부 리뷰) |
 | 9 | H3 candidate 생성 | `H3.py` | ✅ 완료 — tight/medium/context grid(`nested_box`/`ring` 두 모드) + holistic representative point, 우선순위 기반 greedy dedup + tier cap 구현. provenance 덮어쓰기 버그 수정함(외부 리뷰) |
-| 10 | Jitter | `Jitter.py` | ✅ 완료 — 가설별 최소 예약 + quality(+spacing) seed 선택, region 크기 비례 sigma로 결정론적 jitter 생성·dedup, optional 증강/clipping/metadata 보존까지 재설계함(외부 리뷰). 미해결 이슈 1건은 그대로 남음(11절 참고) |
-| 11 | Region Score | `Region_score.py` | ⬜ 빈 파일 — 다음 작업 대상 |
-| 12 | Budget Controller | `budget_controller.py` | 🚧 설계(docstring, dataclass, 메서드 시그니처)만 완료, 전부 `pass` stub |
-| 13 | Quality-Diversity 내부 선택 | `budget_controller.py`의 `_select_within_region` | ⬜ stub만 존재 |
-| 14 | Uniform Branch | `budget_controller.py`의 `_build_uniform_branch` | ⬜ stub만 존재 |
+| 10 | Jitter | `Jitter.py` | ✅ 완료 — 가설별 최소 예약 + quality(+spacing) seed 선택, region 크기 비례 sigma로 결정론적 jitter 생성·dedup, optional 증강/clipping/metadata 보존까지 재설계함(외부 리뷰). 작은 region 무력화 이슈는 "E+"(명시적 skip)로 해결함(11절 참고) |
+| 11 | Region Score | `Region_score.py` | ✅ 완료 — s_k = epsilon + 5개 정규화 feature 가중합. `Base Pool 조립`(`main_execution.build_region_candidate_pools`)에도 연결됨 |
+| 12 | Budget Controller | `budget_controller.py` | 🚧 구현 중 — 절차 1/2(weighted-uniform 분리, region quota 배분)는 작성·리뷰 완료. 절차 3/4(quality-diversity 선택, uniform branch)는 작성 중(버그 다수 발견·일부 수정). 절차 5·`allocate()`는 아직 `pass`. **현재 SyntaxError로 파일 자체가 import 안 되는 상태**(12절 참고) |
+| 13 | Quality-Diversity 내부 선택 | `budget_controller.py`의 `_select_within_region` | 🚧 작성 중 — greedy 알고리즘 구조는 리뷰 완료, 코드 자체엔 미완성 부분 남음 |
+| 14 | Uniform Branch | `budget_controller.py`의 `_build_uniform_branch` | 🚧 작성 중 — 촘촘한 격자 생성까지는 있으나 already_selected 필터링/다운샘플/`FinalQuery` 변환 미완성 |
 | 15 | SAM | 없음 | ⬜ 시작 전 |
 | 16 | Postprocess | 없음 | ⬜ 시작 전 |
 
@@ -114,24 +114,39 @@ shape을 통일. 각 hypothesis의 세부 로직은 아래 "단계별 핵심 설
 - `H2.py`: `H2BoundaryOffsetCandidateBuilder` — contour anchor에서 대칭 q_plus/q_minus offset pair
 - `H3.py`: `H3RegionGridCandidateBuilder` — tight/medium/context grid + holistic representative point
 
-### `Jitter.py` (16 — 구현 완료, 미해결 이슈 1건)
+### `Jitter.py` (16 — 구현 완료)
 `JitterBuilder` — H1+H2+H3 후보 중 가설(source_stage)별 최소 개수를 먼저 예약하고 남는 자리를
 quality(+spacing)로 채워 `provisional_seed_cap_per_group`개까지 seed를 추린 뒤, region 크기에
 비례한 `sigma_px`만큼 seed마다 결정론적으로(seed별 안정적 해시 시드) jitter 사본을 만들고(단,
-`enabled=False`면 이 증강만 건너뜀) 이미지 경계로 clip한 뒤 dedup. 원본 H1/H2/H3 metadata는
-그대로 보존하고 `"jitter"` 키 아래에만 새 정보를 추가함. 세부 로직·수식은 "단계별 핵심 설계 원칙"
-11절, 재설계 배경은 "외부 리뷰로 발견된 정합성 문제" 참고. **작은 region에서 jitter가 자기 자신의
-dedup에 걸려 무력화되는 미해결 이슈가 있음** (11절 하단, 아직 미해결).
+`enabled=False`거나 region이 너무 작으면 이 증강만 건너뜀 — "E+", 아래 참고) 이미지 경계로
+clip한 뒤 dedup. 원본 H1/H2/H3 metadata는 그대로 보존하고 `"jitter"` 키 아래에만 새 정보를
+추가함. 세부 로직·수식은 "단계별 핵심 설계 원칙" 11절, 재설계 배경은 "외부 리뷰로 발견된 정합성
+문제" 참고. **작은 region에서 jitter가 자기 자신의 dedup에 걸려 무력화되던 이슈는 명시적 skip
+("E+")으로 해결함** (11절 하단).
 
-### `Region_score.py` (17 — 아직 빈 파일)
-`RegionScoreConfig`(`config.py`)는 `s_k = epsilon + weighted sum of normalized features`
-(response strength / cross-scale support / capped log area / closedness-compactness) 형태로
-설계만 잡혀 있음.
+### `Region_score.py` (17 — 구현 완료)
+`RegionScoreBuilder` — region마다 `s_k = epsilon + w1*response_strength + w2*cross_scale_support
++ w3*capped_log_area + w4*closedness + w5*compactness`(기본 가중치 0.35/0.30/0.20/0.10/0.05,
+합=1.0)를 계산. `closedness`/`compactness`는 원래 하나의 `closedness_or_compactness` feature로
+설계돼 있었으나, 서로 다른 두 신호(진짜 위상적 구멍 vs 단순 모양 컴팩트함)를 하나의 가중치로
+섞으면 안 된다고 판단해 분리함 — `response_mean`/`cross_scale_support`가 섞였던 것과 같은 함정.
+`closedness`는 H1의 `H1RegionDiagnostic`(`interior_area`/`filled_area`)을 그대로 재사용해서
+flood-fill을 중복 계산하지 않고, `interior_area==0`이면 자연히 0이 됨. `compactness`는
+fallback이 아니라 모든 region에서 항상 독립적으로 계산(support_mask 외곽선 기반
+4·π·area/perimeter², CC.py와 같은 정의). `RegionScoreResult.as_dict()`로
+`budget_controller.RegionCandidatePool.score`에 바로 연결 가능. 세부 근거는 아래 "단계별 핵심
+설계 원칙" 17절 참고.
 
-### `budget_controller.py` (18/19 — 설계만 완료, 전부 stub)
-Weighted/Uniform 분리 → region별 quota 배분 → `_select_within_region`(quality-diversity 내부
-선택) → `_build_uniform_branch`(uniform branch) → 전역 dedup/backfill. dataclass·메서드 시그니처만
-있고 로직은 전부 `pass`.
+### `budget_controller.py` (18/19 — 구현 중)
+Weighted/Uniform 분리(`_split_weighted_uniform`) → largest-remainder 정수 배분
+(`_largest_remainder`) → region별 quota 배분·capacity 상한·재분배(`_allocate_region_quotas`) →
+region 내부 quality-diversity 선택(`_select_within_region`) → uniform branch 구성
+(`_build_uniform_branch`) → 전역 dedup/backfill(`_global_dedup_and_backfill`) →
+`allocate()`(전체 오케스트레이션). 절차 1/2는 작성 후 리뷰를 거쳐 여러 버그(캐스팅 실수, 0-division
+미방어, `total_budget` 불변식 깨짐 등)를 찾아 수정함. 절차 3/4는 작성 중이며 아직 미완성 부분이
+있고, **`_select_within_region` 안에 `함수(x) = ...` 형태로 대입하는 잘못된 줄이 남아있어 지금은
+`budget_controller.py`를 import하는 순간 `SyntaxError`가 남** — 다음 세션에서 제일 먼저 고쳐야
+할 것. 절차 5·`allocate()`는 아직 손 안 댐. 세부 설계는 아래 "단계별 핵심 설계 원칙" 12절 참고.
 
 ### 시각화 드라이버 (`visualize_*.py`)
 `main()`이 있는 유일한 파일들. `visualize_morphology.py`/`visualize_morphology_grid.py`/
@@ -256,7 +271,7 @@ Weighted/Uniform 분리 → region별 quota 배분 → `_select_within_region`(q
   메모리 주소, 프로세스마다 바뀜) 대신 `region_id|group_id|source_stage|x|y` 기반 안정적 문자열
   키를 씀.
 
-**미해결 이슈 — 작은 region에서 jitter가 dedup에 의해 무력화됨**
+**해결된 이슈 — 작은 region에서 jitter가 dedup에 의해 무력화됨 ("E+" 채택)**
 
 - **발견 경위**: `Jitter.py` 구현 완료 후 mock 데이터로 `build()`를 실제로 돌려 검증하는 과정에서,
   `jittered_count=4`(seed 2개 × jitter 2개)인데 `deduped_count=4` — 즉 **새로 만든 jitter 사본이
@@ -293,12 +308,89 @@ Weighted/Uniform 분리 → region별 quota 배분 → `_select_within_region`(q
   - **E. 그냥 둔다** — 위 재해석 질문을 그대로 받아들여서, 작은 region에서 jitter가 사실상 no-op이
     되는 걸 "물체 크기 대비 합리적인 동작"으로 문서화하고 끝냄. 코드 변경 없음.
   - 잠정 의견은 D+E 조합(명백한 설정 실수만 막고 나머지는 자연스러운 동작으로 수용)이었으나,
-    **아직 최종 결정되지 않음** — 다음에 다시 볼 것.
+    2차 외부 리뷰에서 이 조합 자체의 문제가 지적됨(아래).
+
+- **2차 외부 리뷰로 드러난 추가 문제 3가지**:
+  1. **D와 E는 서로 모순됨** — E는 "작은 region에서 jitter가 no-op이 되는 게 합리적"이라고
+     인정하는 건데, D는 그 상황(`sigma_min_px`가 dedup 반경보다 작은 것)을 config validation으로
+     막아버려서 사실상 A 방향(작은 물체를 더 멀리 흔들도록 강제)으로 밀어버림.
+  2. **현재 E는 사실 깨끗한 no-op이 아니다** — dedup은 "이미 있는 점과 가까우면 제거"하는
+     방식이라, 살아남는 jitter 사본은 정의상 seed에서 `local_dedup_radius_px`보다 **멀리 튄
+     확률분포의 꼬리(outlier)**뿐이다. 즉 작은 region에서 지금 벌어지는 일은 "jitter를 안 한다"가
+     아니라 "대부분 제거되지만 가끔 제일 위험한(=물체 밖으로 나갔을 가능성이 큰) 사본만 살아남는다"에
+     가깝다.
+  3. **B/C는 Jitter 내부만 고쳐도 Budget Controller의 global dedup(`global_dedup_radius_px`,
+     기본값도 우연히 3px로 동일)에서 다시 제거될 수 있어 효과가 무의미해질 수 있다** — local
+     dedup만 보고 A~E를 검토했는데, 실제 최종 결과는 Jitter 이후 Budget Controller가 한 번 더
+     거르는 global dedup까지 통과해야 확정되므로, Jitter 내부 로직만으로는 문제를 완전히 못
+     풀 수 있음.
+
+- **채택한 해법 — "E+" (확률적 dedup에 맡기지 말고 명시적으로 skip)**: 작은 region에서 jitter가
+  우연히 위험한 outlier만 살아남게 두는 대신, `region_diagonal <= min_diagonal_dedup_multiple *
+  local_dedup_radius_px`(기본 배수 2.0, provisional)면 그 region은 jitter 증강 자체를 아예
+  건너뛴다(seed는 그대로 통과). `JitterConfig.min_diagonal_dedup_multiple`을 추가하고,
+  `JitterRegionDiagnostic`에 `augmentation_skipped_reason`(`None`/`"jitter_disabled"`/
+  `"region_too_small_for_jitter"`) 필드를 추가해서 원인을 구분해 남김. 이 김에 origin dict의
+  provenance도 `setdefault`로 고침(H3에서 고쳤던 것과 같은 종류의 좌표 충돌 버그가 Jitter에도
+  남아있었음 — 좌표가 겹치면 dedup 생존 우선순위(먼저 온 것)와 metadata(나중에 쓴 것)가 어긋날
+  수 있었음).
+  - **실측 검증** (`000000000139.jpg`, region 503개): `region_too_small_for_jitter`로 명시적
+    skip된 region 221개, 정상적으로 흔든 region 282개. "너무 작다고 skip됐는데 jitter가 실제로
+    생성된" 모순 케이스는 0개.
+  - `min_diagonal_dedup_multiple=2.0`은 여전히 provisional — 여러 이미지의 실제 diagonal 분포를
+    다시 집계해서 재조정할 여지가 있음 (아직 안 함, "median area=4px" 근거였던 기존 리포트가
+    이미지 한 장짜리 분석이라는 지적도 있었음).
+
+### 17. Region Score
+- **4개가 아니라 5개 feature**: `s_k = epsilon + w1*response_strength + w2*cross_scale_support
+  + w3*capped_log_area + w4*closedness + w5*compactness`. 원래 `config.py`엔
+  `weight_closedness_or_compactness` 하나로 설계돼 있었는데, 이 둘을 하나로 묶으면 "H1이 찾은
+  진짜 위상적 구멍"과 "그냥 모양이 둥글둥글한 정도"라는 서로 다른 근거를 같은 가중치로 섞게 됨
+  — 그래서 `weight_closedness`(기본 0.10)/`weight_compactness`(기본 0.05)로 분리함.
+  `compactness`가 `closedness`보다 가중치가 낮은 이유: CC.py가 이미 경고한 대로 작은 영역에서
+  픽셀 양자화 때문에 이론상 불가능한 1.0 초과 값이 나올 수 있어(노이즈가 있는 신호), 위상적으로
+  엄밀한 `closedness`보다 덜 믿기로 함.
+- **`closedness`는 H1과 계산을 공유**: H1의 `H1RegionDiagnostic`이 이미 flood-fill로 계산해둔
+  `interior_area`/`filled_area`를 그대로 받아서 `interior_area/filled_area`로 씀. H1이 닫힌
+  구조를 못 찾은 region(`interior_area==0`, 또는 H1이 비활성화라 diagnostic 자체가 없는 경우)은
+  공식 자체가 자연히 0이 되어 별도 분기가 필요 없음.
+- **`compactness`는 fallback이 아니라 항상 계산**: closedness가 0이어도 compactness는
+  독립적으로(support_mask 외곽선 기반) 항상 계산됨 — "있으면 A 없으면 B로 대체"가 아니라 둘 다
+  자기 가중치를 갖고 항상 기여하는 구조. 실측(`000000000139.jpg`, 503 region)으로 확인:
+  `closedness>0`인 region 61개(H1이 어떤 형태로든 구멍을 찾은 곳), `compactness>0`인 region은
+  503개 전부.
+- **`cross_scale_support`가 s_k를 가장 크게 가른다**: singleton region(437/503, 레벨 1개)은 이
+  항이 무조건 0이라 s_k가 좁은 구간(실측 mean 0.225, std 0.048)에 몰리고, multilevel region
+  (66/503)은 이 항이 0.5~1.0이라 s_k가 훨씬 높고 넓게 퍼짐(mean 0.463, std 0.108). 시각화
+  컬러맵이 이 다수(singleton)를 다 "보라색"으로 뭉뚱그려 보여주는 것도 이 실제 분포 차이 때문
+  — 컬러맵 착시일 뿐 점수 계산 자체의 문제는 아님을 확인함.
+- **`RegionScoreBuilder.build()`는 `Region_score.py`가 아니라 호출부가 `H1Result.diagnostics`를
+  넘겨줘야 함** — `RegionScoreConfig`가 H1의 내부 스키마를 몰라도 되게, 그리고 flood-fill을
+  중복 계산 안 하게 하려는 의도적 설계.
 
 ### 12. Budget Controller
 - 입력: region마다의 candidate pool + score. 출력: `total_budget` 개로 맞춘 최종 SAM query point.
 - Weighted/Uniform 분리 → region별 quota 배분 → region 내부 선택(quality-diversity) →
-  uniform branch → 전역 dedup/backfill 순서로 설계돼 있음 (문서만, 구현 없음).
+  uniform branch → 전역 dedup/backfill 순서로 설계돼 있음.
+- **지금까지 작성/리뷰된 내용**:
+  - `_split_weighted_uniform`: `total_budget` 파라미터를 안 쓰고 `self.budget_config.total_budget`을
+    쓰던 것, `min_uniform_reserve` 보정 시 `weighted_budget`을 안 깎아서 총합이 `total_budget`을
+    넘던 것을 수정함.
+  - `_largest_remainder`: `self` 누락(정적 메서드로 처리해야 함), `list(s)`(float를 list로
+    변환하려다 에러)를 `math.floor(s)`로 수정, `s_k` 합이 0일 때 균등 분배 fallback 추가.
+  - `_allocate_region_quotas`: region별 `capacity_cap`(=`len(pool.candidates)`)과
+    `config_cap`(=`max_quota_per_region`)을 `RegionCandidatePool` 클래스 자체가 아니라
+    인스턴스별로 구하도록 수정. 상한에 걸린 region은 다음 라운드에서 빠지고, 남은 예산을 s_k
+    비례로 재분배하는 라운드 루프로 구현함.
+  - `_select_within_region`/`_build_uniform_branch`: 알고리즘 구조(quality-diversity greedy
+    선택, dense lattice → already_selected 필터 → downsample)는 리뷰 완료했으나 코드 자체는
+    아직 미완성(오타·미완성 대입문이 남아있어 `SyntaxError` 발생 중).
+- **`RegionCandidatePool`에 `region_diagonal: float` 필드를 추가함** — `_select_within_region`의
+  diversity 계산(`min(선택된 점들과의 거리) / region_diagonal`)에 region 크기가 필요한데,
+  `RegionCandidatePool` 자체엔 원래 기하 정보가 없었음. `SamplingRegionRecord`를
+  `_select_within_region`이 직접 받게 시그니처를 넓히는 대신(Budget Controller의 공개 입력 계약이
+  넓어짐), `main_execution.build_region_candidate_pools()`가 이미 `SamplingRegionRecord`에
+  접근 가능하므로 거기서 미리 계산해 채워 넣는 쪽을 택함.
 
 ## 외부 리뷰로 발견된 정합성 문제 10건 — 재검증 결과
 
@@ -333,8 +425,26 @@ H1/H2/H3/Jitter/Association/Sampling Region 코드 전체를 놓고 외부 리�
   association/scoring에서 풀어야 함.
 - 파일 간 pairwise 비교(예: cross-scale IoU)는 벡터화 연산(`torchvision.ops.box_iou` 등)이면
   현재 규모(수천 개 component)에서 충분히 빠름 (2.4M쌍 기준 ~15ms) — 별도 spatial indexing 불필요.
-- `H3.py`의 `_validate_config`에서 `grid_spacing_medium_px`만 `< 0`(0 허용)이고 tight/context는
-  `<= 0`(0 거부) — 사소한 비일관성, 아직 안 고침.
-- **`Jitter.py`: 작은 region에서 jitter 사본이 dedup에 의해 무력화되는 미해결 이슈** — 원인·수식·
-  검토한 선택지 전부 "단계별 핵심 설계 원칙" 11절에 기록. 아직 어느 선택지로 갈지 결정 안 함.
-- 다음 작업 대상: `Region_score.py`, 그다음 `budget_controller.py` 순.
+- ~~`H3.py`의 `_validate_config`에서 `grid_spacing_medium_px`만 `< 0`(0 허용)이고 tight/context는
+  `<= 0`(0 거부)~~ — 수정함, 셋 다 `<= 0`으로 통일.
+- ~~`Jitter.py`: 작은 region에서 jitter 사본이 dedup에 의해 무력화되는 이슈~~ — "E+"로 해결함
+  (11절 하단 참고).
+- **`budget_controller.py`가 지금 `SyntaxError`로 import 자체가 안 됨** — `_select_within_region`
+  안에 `함수(x) = ...` 형태로 대입하는 잘못된 줄이 남아있음. 다음 세션에서 제일 먼저 고쳐야 함
+  (12절 참고).
+- **2차 외부 리뷰에서 합의된, 아직 미구현인 계획들**:
+  - `main_execution.py`는 기존 uniform-grid baseline으로 동결하고, 새 파이프라인은 별도
+    `run_baw_sam.py`에서 SWT→Postprocess까지 전체 실행 (`build_region_candidate_pools()`도
+    거기로 옮기는 게 자연스러움 — 지금은 동결 예정인 `main_execution.py`에 있음).
+  - `Seher_code/SAM_OED-main`과는 소스 병합이 아니라 **COCO proposal JSON을 통한 artifact-level
+    연동**으로 결정 — 그 코드베이스를 직접 수정할 필요 자체가 없어져서, 지금까지 미확인이었던
+    "그 파일을 고쳐도 되는가" 질문이 자연스럽게 해소됨.
+  - SAM 연동 시 여러 점을 "독립적인 singleton prompt들"로 보내는지 "하나의 물체를 가리키는 다중
+    힌트"로 보내는지가 SAM API 사용법에 따라 갈릴 수 있어, 실제 구현 전 2-point smoke test로
+    먼저 확인 필요.
+  - 평가는 AP가 아니라 고정 budget에서의 class-agnostic mask AR(Recall@[.5:.95] 평균)을 primary
+    metric으로 — LVIS가 exhaustive annotation이 아니라서 proposal 방식엔 recall 중심 평가가 더
+    적합하다는 근거. `points_stride=64`(실제로는 축당 64개, 4096 prompts)와 `total_budget=128`을
+    그대로 비교하면 안 되고 실제 SAM decoder query 수 기준으로 맞춰야 함.
+- 다음 작업 대상: `budget_controller.py`의 SyntaxError부터 고치고, 절차 3(`_select_within_region`)
+  /4(`_build_uniform_branch`)/5(`_global_dedup_and_backfill`)/`allocate()` 순으로 마저 구현.
