@@ -392,6 +392,75 @@ region 내부 quality-diversity 선택(`_select_within_region`) → uniform bran
   넓어짐), `main_execution.build_region_candidate_pools()`가 이미 `SamplingRegionRecord`에
   접근 가능하므로 거기서 미리 계산해 채워 넣는 쪽을 택함.
 
+#### `Hybrid-TopKRegion` (M=None 기본 동작의 정식 이름)
+
+`_allocate_region_quotas`는 region score(`s_k`) 비례로 largest-remainder method를 써서
+정수 quota를 배분한다. 그런데 region 개수(수백~천여 개)가 `weighted_budget`(기본
+`total_budget * (1-uniform_fraction)` = 64)보다 훨씬 많으면, 이 배분은 사실상 **상위
+64개 region에게 quota=1씩, 나머지 전부에게 quota=0**을 주는 것과 같아진다 (실측:
+`region_quota` 히스토그램이 항상 정확히 `{0: N-64, 1: 64}` 모양). 즉 의도한 "Quality-
+Diversity 다중 선택"이 아니라, 사실상 **"region score 상위 64개 region에서 각각 대표
+후보 1개씩" 뽑는 정책**으로 degenerate된다. 이 정책을 `Hybrid-TopKRegion`이라고 부르고,
+`BudgetConfig.max_active_regions=None`(기본값)일 때의 동작으로 명시한다.
+
+```text
+M=None is treated as Hybrid-TopKRegion:
+with hundreds of regions and weighted_budget=64,
+largest-remainder allocation degenerates into a {0,1} quota regime.
+Thus the weighted branch behaves like selecting one candidate from each of
+the top-scored regions, rather than performing full multi-point
+Quality-Diversity selection within regions.
+```
+
+`BudgetConfig.max_active_regions`(M)를 `M < weighted_budget`으로 명시적으로 주면,
+largest-remainder 배분 전에 score 상위 M개 region으로 active 후보를 미리 제한한다
+(`_allocate_region_quotas`, `(-score, region_id)` 결정론적 tie-break). 그러면 각
+region이 평균 `weighted_budget/M`개(M이 작을수록 여러 개)를 받게 되고, 그래야 QD의
+diversity 항이 quota>=2인 region에서 실제로 작동한다. 기본값은 `None`(기존 동작 보존).
+
+#### `stage_quality_normalization` (H1/H2/H3 quality 스케일 불일치 보정)
+
+H1(distance-transform 연속값)/H2(centroid 대비 radial ratio)/H3(tier별 고정 상수
+0.3/0.5/0.8/1.0)는 quality 스케일이 서로 달라서, `RAW`(기본값, 절대 quality를 그대로
+비교)로 두면 절대값이 큰 H3가 weighted 선택의 상당 부분을 차지한다(실측 60~73%).
+`QualityDiversityConfig.stage_quality_normalization`으로 이 문제를 다루는 세 가지
+모드를 뒀다:
+
+```text
+StageQualityNormalization.RAW: H1/H2/H3 quality를 그대로 비교 (기본값).
+
+StageQualityNormalization.RANK_PERCENTILE: 같은 source_stage 안에서만 quality를
+내림차순 rank로 매겨 [0,1] percentile로 재매핑한다. n==1이면 1.0(그 stage의 유일한
+후보를 죽이지 않음). 동점(quality가 정확히 같은) 후보는 average rank를 공유하도록
+구현됐다 -- 초기 구현은 enumerate 순번을 그대로 써서, Jitter copy(원본 seed의 quality를
+그대로 물려받아 항상 동점)와 H3의 tier-상수 동점 그룹이 리스트 순서 때문에 인위적으로
+차별받는 버그가 있었다 (budget-controller-rank-percentile-tiefix 태그에서 수정, 아래
+"validated 결과" 참고).
+
+StageQualityNormalization.RANK_SHRINKAGE: RANK_PERCENTILE의 sparse-stage 보호를
+완화하려 한 시도. confidence=n/(n+tau)가 stage 정체성이 아니라 region-local 후보 개수(n)
+에만 반응하는 바람에 raw~rank_percentile 사이의 안전한 중간값이 아니라 이미지마다
+불안정한 결과를 냈다 (일부 이미지에서는 오히려 raw보다 H3 dominance가 심해짐). tau
+추가 튜닝 없이 실패 사례로 문서화하고 주요 비교에서 제외했다 (`WGSM/EXPERIMENT_LOG.md`
+참고).
+```
+
+tie-break 버그 수정 후 재검증된 결과(5개 캐노니컬 이미지 평균, `WGSM/EXPERIMENT_LOG.md`에
+전체 표): `RANK_PERCENTILE`은 quota=1 regime(`M=None`)에서는 H3 dominance를 거의
+못 줄인다(47.6/64, raw 44.2/64와 비슷) — stage normalization만으로는 quota=1의 구조적
+한계(한 region에서 후보 1개만 뽑으면 결국 그 region의 최고 순위 후보만 남는다)를 못
+넘는다는 뜻이다. `max_active_regions`로 quota>=2 regime을 만들면(`M=32`: 35.8/64,
+`M=24`: 33.2/64) 그제서야 뚜렷하게 낮아진다. 반면 H2는 모든 M에서 raw 대비 크게
+높아지는데(6.2~19.0 vs raw 2.6~3.2), 이는 H2의 per-region 후보 수가 원래 적어서
+rank 1등을 쉽게 차지하는 "sparse-stage bonus"로 추정되며 아직 해소되지 않은 별도
+이슈다.
+
+이 두 축(`max_active_regions`, `stage_quality_normalization`) 및 `uniform_fraction`을
+조합한 7개 대표 variant(`UniformOnly-128`, `WeightedOnly-128-raw`,
+`Hybrid-MNone/M32/M24-raw`, `Hybrid-M32/M24/MNone-rank_percentile`)의 snapshot 단계
+비교 결과와 재현 명령어는 `WGSM/EXPERIMENT_LOG.md`, 시각화 산출물은
+`WGSM/Budget Controller Visualization/<M>_<norm>[_<u>]/`에 있다.
+
 ## 외부 리뷰로 발견된 정합성 문제 10건 — 재검증 결과
 
 H1/H2/H3/Jitter/Association/Sampling Region 코드 전체를 놓고 외부 리뷰를 받아 10개 문제(위
