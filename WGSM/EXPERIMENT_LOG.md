@@ -27,7 +27,43 @@ Budget Controller의 `max_active_regions`(M)와 `stage_quality_normalization`
 | `M-32_norm-rank_shrinkage_tau4.0` | 32 | rank_shrinkage(tau=4.0) | `python visualize_budget_controller.py --max-active-regions 32 --stage-quality-normalization rank_shrinkage --tau 4.0` | 같은 불안정성 재현(H3: 29~45, 이미지별 편차 큼). |
 | `M-24_norm-rank_shrinkage_tau4.0` | 24 | rank_shrinkage(tau=4.0) | `python visualize_budget_controller.py --max-active-regions 24 --stage-quality-normalization rank_shrinkage --tau 4.0` | 같은 불안정성 재현. **현재 결론: `rank_shrinkage`(tau=4.0)는 raw/rank_percentile 사이의 "안전한 중간값"이 아니라 예측 불가능한 변형이므로, 이 형태로는 채택 보류.** |
 
-### 다음에 볼 것 (아직 이 tag에는 반영 안 됨)
-- `rank_shrinkage`를 채택하려면 confidence를 region-local n이 아니라 stage별 global 통계(예: 그 이미지 전체에서 그 stage의 중앙값 pool size)로 정규화하는 재설계가 필요해 보임 -- 아직 미검증.
-- `M=32`/`M=24` x `raw`/`rank_percentile` 조합의 snapshot-level baseline 비교(covering radius, nn_dist, jitter seed/copy 비율 등)는 아직 안 함.
+### `rank_shrinkage`에 대한 결정
+tau 추가 튜닝은 하지 않기로 함 (5개 이미지에 맞춘 손튜닝으로 흐를 위험). `RANK_SHRINKAGE`는
+코드에는 남겨두되(`StageQualityNormalization.RANK_SHRINKAGE`), **주요 baseline 비교에서는
+제외**하고 이 tag의 실패 사례로만 문서화한다. 재설계하려면 confidence를 region-local
+stage pool size(n)가 아니라 이미지 전체 기준 stage별 global 통계로 계산해야 할 것 -- 아직
+미검증, 우선순위 낮음.
+
+## Baseline 비교 (SAM 연동 전, snapshot 단계 진단)
+
+`compare_baseline_variants.py`로 5개 캐노니컬 이미지에 대해 7개 named variant를 실행한
+평균값 (이미지당). 전부 `budget-controller-checkpoint-2` 코드 기준, `total_budget=128`.
+
+| variant | weighted | uniform | backfill | H1 | H2 | H3 | jit_seed | jit_copy | nn_mean(px) | cov_radius(px) | shortfall |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| UniformOnly-128 | 0.0 | 128.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 41.1 | 46.2 | 0.0 |
+| WeightedOnly-128-raw | 126.8 | 0.0 | 1.2 | 23.4 | 12.2 | 92.4 | 102.6 | 25.4 | 21.5 | 124.3 | 0.0 |
+| Hybrid-64W64U-MNone-raw | 63.8 | 64.0 | 0.2 | 17.0 | 2.6 | 44.2 | 48.8 | 15.0 | 29.9 | 67.5 | 0.0 |
+| Hybrid-64W64U-M32-raw | 63.6 | 64.0 | 0.4 | 15.0 | 3.2 | 45.4 | 41.8 | 21.8 | 28.3 | 66.8 | 0.0 |
+| Hybrid-64W64U-M32-rank_percentile | 64.0 | 64.0 | 0.0 | 9.0 | 31.4 | 23.6 | 62.8 | 1.2 | 28.3 | 65.7 | 0.0 |
+| Hybrid-64W64U-M24-rank_percentile | 63.8 | 64.0 | 0.2 | 10.4 | 25.4 | 28.0 | 60.6 | 3.2 | 27.8 | 66.8 | 0.0 |
+| Hybrid-64W64U-MNone-rank_percentile | 63.2 | 64.0 | 0.8 | 4.8 | 30.0 | 28.4 | 61.6 | 1.6 | 29.6 | 67.2 | 0.0 |
+
+관찰:
+- `shortfall`은 전 variant 0 -- budget invariant(정확히 128개)는 항상 유지됨.
+- `WeightedOnly-128-raw`는 H3 비중이 92.4/128(72%)로 raw quality mismatch가 uniform 없이는
+  더 노골적으로 드러남. `cov_radius`도 124.3px로 가장 나쁨(공간적으로 덜 퍼짐) -- uniform
+  branch가 없으니 당연하지만, "weighted만으로는 커버리지가 나쁘다"는 걸 수치로 확인.
+- `UniformOnly-128`는 `nn_mean`/`cov_radius`가 제일 균등(41.1/46.2) -- FPS가 의도대로 작동.
+- **`jit_copy`가 rank_percentile 계열에서 급감**(raw 계열 15~25 -> rank_percentile 계열
+  1.2~3.2). 즉 stage-local rank 정규화가 켜지면 거의 항상 "그 stage/region의 원본 seed"만
+  뽑히고 jitter로 흔들어 만든 사본은 거의 안 뽑힘 -- 아직 원인 미조사, 다음에 볼 것.
+- `Hybrid-64W64U-MNone-rank_percentile`은 H1이 4.8/64(7.5%)까지 떨어짐 -- quota=1
+  상태에서 rank_percentile을 켜면 H1이 가장 크게 손해 보는 stage로 보임(M>=32에서는
+  9~10.4로 덜 떨어짐).
+
+### 다음에 볼 것
+- `jit_copy` 급감의 원인 조사 (rank_percentile이 diversity 항과 상호작용해서 생기는 효과인지).
 - "Hybrid-TopKRegion" 이름은 config.py 주석에는 반영됐지만 WGSM/README.md에는 아직 없음.
+- SAM 연동 후: GT hit recall, small/medium/large recall, IoU@0.5/0.75 recall, unique GT hit
+  count, redundancy, runtime -- 이 표의 7개 variant를 그대로 재사용해서 비교.

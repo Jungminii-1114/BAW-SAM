@@ -66,6 +66,8 @@ def parse_args() -> argparse.Namespace:
         "000000000724.jpg", "000000000776.jpg",
     ])
     p.add_argument("--total-budget", type=int, default=128)
+    p.add_argument("--uniform-fraction", type=float, default=0.5,
+                    help="BudgetConfig.uniform_fraction (lambda). 0.0=WeightedOnly, 1.0=UniformOnly.")
     p.add_argument("--max-active-regions", type=int, default=None,
                     help="BudgetConfig.max_active_regions (M). None = 현재 기본 동작(Hybrid-TopKRegion).")
     p.add_argument("--stage-quality-normalization", default="raw",
@@ -102,7 +104,8 @@ def run_pipeline(image_path: str):
 
 
 def run_budget_controller(image_path: str, total_budget: int, max_active_regions: int | None = None,
-                           stage_quality_normalization: str = "raw", tau: float = 4.0):
+                           stage_quality_normalization: str = "raw", tau: float = 4.0,
+                           uniform_fraction: float = 0.5):
     regions, img_shape = run_pipeline(image_path)
 
     h1 = H1InteriorCandidateBuilder(H1Config()).build(regions, img_shape)
@@ -115,7 +118,8 @@ def run_budget_controller(image_path: str, total_budget: int, max_active_regions
         regions, h1, h2, h3, jitter_builder, score_result.as_dict(), img_shape
     )
 
-    budget_config = BudgetConfig(total_budget=total_budget, max_active_regions=max_active_regions)
+    budget_config = BudgetConfig(total_budget=total_budget, max_active_regions=max_active_regions,
+                                  uniform_fraction=uniform_fraction)
     quality_diversity_config = QualityDiversityConfig(
         stage_quality_normalization=StageQualityNormalization(stage_quality_normalization),
         stage_rank_shrinkage_tau=tau,
@@ -266,7 +270,12 @@ def main() -> None:
     norm_tag = f"norm-{args.stage_quality_normalization}"
     if args.stage_quality_normalization == "rank_shrinkage":
         norm_tag += f"_tau{args.tau}"
-    outdir = Path(args.outdir) / f"{m_tag}_{norm_tag}"
+    tag = f"{m_tag}_{norm_tag}"
+    # uniform_fraction=0.5(기본값)일 때는 기존 폴더 이름과의 하위 호환을 위해 u-tag를 안 붙인다
+    # -- 0.0(WeightedOnly)/1.0(UniformOnly) 같은 비-기본값일 때만 폴더 이름에 명시한다.
+    if args.uniform_fraction != 0.5:
+        tag += f"_u-{args.uniform_fraction}"
+    outdir = Path(args.outdir) / tag
     outdir.mkdir(parents=True, exist_ok=True)
 
     summary_rows = []
@@ -275,7 +284,7 @@ def main() -> None:
         print(f"\n[{image_name}]")
         regions, pools, final_queries, diagnostic, img_shape, configs = run_budget_controller(
             image_path, args.total_budget, args.max_active_regions,
-            args.stage_quality_normalization, args.tau
+            args.stage_quality_normalization, args.tau, args.uniform_fraction
         )
 
         # 합법적인 shortfall(이미지에 후보 자체가 total_budget보다 적은 경우)도 있을 수 있으니
