@@ -1,0 +1,58 @@
+[
+  {
+    "variant": "Hybrid-M32-rank_percentile",
+    "image_id": 2261,
+    "image_stem": "000000002261",
+    "reason": "image_id_not_in_lvis_val",
+    "mask_path": "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/phase7_lvis_50img/run_50img_4variant_v1/Hybrid-M32-rank_percentile/000000002261/masks.npz"
+  },
+  {
+    "variant": "Hybrid-M32-rank_percentile",
+    "image_id": 3255,
+    "image_stem": "000000003255",
+    "reason": "image_id_not_in_lvis_val",
+    "mask_path": "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/phase7_lvis_50img/run_50img_4variant_v1/Hybrid-M32-rank_percentile/000000003255/masks.npz"
+  },
+  {
+    "variant": "Hybrid-M32-raw",
+    "image_id": 2261,
+    "image_stem": "000000002261",
+    "reason": "image_id_not_in_lvis_val",
+    "mask_path": "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/phase7_lvis_50img/run_50img_4variant_v1/Hybrid-M32-raw/000000002261/masks.npz"
+  },
+  {
+    "variant": "Hybrid-M32-raw",
+    "image_id": 3255,
+    "image_stem": "000000003255",
+    "reason": "image_id_not_in_lvis_val",
+    "mask_path": "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/phase7_lvis_50img/run_50img_4variant_v1/Hybrid-M32-raw/000000003255/masks.npz"
+  },
+  {
+    "variant": "Hybrid-M32-raw-u0.75",
+    "image_id": 2261,
+    "image_stem": "000000002261",
+    "reason": "image_id_not_in_lvis_val",
+    "mask_path": "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/phase7_lvis_50img/run_50img_4variant_v1/Hybrid-M32-raw-u0.75/000000002261/masks.npz"
+  },
+  {
+    "variant": "Hybrid-M32-raw-u0.75",
+    "image_id": 3255,
+    "image_stem": "000000003255",
+    "reason": "image_id_not_in_lvis_val",
+    "mask_path": "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/phase7_lvis_50img/run_50img_4variant_v1/Hybrid-M32-raw-u0.75/000000003255/masks.npz"
+  },
+  {
+    "variant": "UniformOnly-128",
+    "image_id": 2261,
+    "image_stem": "000000002261",
+    "reason": "image_id_not_in_lvis_val",
+    "mask_path": "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/phase7_lvis_50img/run_50img_4variant_v1/UniformOnly-128/000000002261/masks.npz"
+  },
+  {
+    "variant": "UniformOnly-128",
+    "image_id": 3255,
+    "image_stem": "000000003255",
+    "reason": "image_id_not_in_lvis_val",
+    "mask_path": "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/phase7_lvis_50img/run_50img_4variant_v1/UniformOnly-128/000000003255/masks.npz"
+  }
+]

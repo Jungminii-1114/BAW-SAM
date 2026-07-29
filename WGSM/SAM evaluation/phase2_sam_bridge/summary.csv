@@ -1,0 +1,2 @@
+image,variant,status,error,final_query_count,points_sent,masks_returned,mask_shape,image_h,image_w,in_bounds_count,out_of_bounds_count,empty_mask_count,too_large_mask_count,too_small_mask_count,duplicate_iou_098_count,weighted_count,uniform_count,backfill_count,H1,H2,H3,jit_seed,jit_copy,pipeline_sec,allocate_sec,sam_sec
+000000000139.jpg,Hybrid-M32-rank_percentile,ok,,128,128,128,"(128, 426, 640)",426,640,128,0,0,0,0,55,64,64,0,11,20,33,43,21,0.674114465713501,0.02650928497314453,1.0810575485229492

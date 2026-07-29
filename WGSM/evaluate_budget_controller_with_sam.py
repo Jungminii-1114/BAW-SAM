@@ -1,0 +1,908 @@
+"""
+여기서는 Phase 2 설계 예정
+-> 128개의 점을 한 번씩의 predict()호출로 넘겼을 때에도 128개의 독립 mask가 나오는지 확인 필요함
+-> 추가로 얼마나 속도가 나는지도 확인 해야함.
+"""
+
+"""
+이미지 한 장당 SWT-base Pool 생성은 1번만 실행하기 
+
+for image in images:
+    pipeline_cache = run_wgsm_prebudget_pipeline(image)
+    for vairant in variants:
+        allocate only 
+        SAM predict
+
+
+        ###### Ablation Study 용 Variants ######
+        
+
+
+M: max_active_regions (weighted_budget을 나눠 받을 active region 수의 상한)
+rank_percentile: Budget Controller 안에서 하는 candidate선택용 stage-local quality normalization
+=> _select_within_region()내부에서 H1,2,3의 candidate quality대상으로 수행
+"""
+
+
+import sys
+import cv2
+import numpy as np
+import os
+import torch
+import time
+import argparse
+import csv
+import json
+from datetime import datetime
+
+from dataclasses import dataclass, replace
+from typing import Optional
+
+# WGSM 바로 밑에 있는 이 파일 기준 경로 계산 -- sys.path 세팅은 로컬 모듈(SWT 등)을
+# import하기 전에 반드시 먼저 끝나 있어야 한다 (visualize_budget_controller.py와 동일한 패턴).
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))  # /mnt/nvme1/Jungmin/WGSM
+_JUNGMIN_ROOT = os.path.abspath(os.path.join(_THIS_DIR, ".."))  # /mnt/nvme1/Jungmin
+_SWT_MODULE_DIR = os.path.join(_JUNGMIN_ROOT, "L-SWT Fusing Module")
+
+for _p in (_SWT_MODULE_DIR, _THIS_DIR, _JUNGMIN_ROOT):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from ultralytics import SAM
+from config import BudgetConfig, QualityDiversityConfig, UniformBranchConfig
+from budget_controller import FinalQuery, BudgetController, BudgetAllocationDiagnostic, StageQualityNormalization, RegionCandidatePool, RegionCandidate
+from SWT import SWT_generator
+from H1 import H1InteriorCandidateBuilder, H1Config
+from H2 import H2BoundaryOffsetCandidateBuilder, H2Config
+from H3 import H3RegionGridCandidateBuilder, H3Config
+from threshold import ThresholdBuilder, ThresholdConfig, ThresholdMethods
+from light_morphology import MorphologyBuilder, MorphologyConfig, MorphologyMethods
+from CC import ConnectedComponentBuilder, ComponentFilterConfig ,ConnectedComponentConfig, ComponentFilterBuilder
+from conservative_crossScale_association import CrossScaleAssociationBuilder, AssociationConfig
+from sampling_region import SamplingRegionBuilder, SamplingRegionConfig
+from Jitter import JitterBuilder, JitterConfig
+from Region_score import RegionScoreBuilder, RegionScoreConfig
+from main_execution import build_region_candidate_pools
+
+
+IMAGE_DIR = os.path.join(_JUNGMIN_ROOT, "data", "val2017")
+CHECKPOINT = os.path.join(_JUNGMIN_ROOT, "sam2.1_l.pt")
+DEFAULT_OUTPUT_DIR = os.path.join(_THIS_DIR, "SAM evaluation", "phase2_sam_bridge")
+
+"""
+main(): 
+    for image in images:
+        pools, img_shape = build_pools_once(image)   # 이미지당 1회
+        for variant in variants:
+            final_queries, diagnostic, allocate_s = run_variant(...)
+            points = queries_to_points(final_queries)
+            masks, sam_s = run_sam(sam_model, image, points)
+            invariants = check_invariants(points, masks, img_shape)
+            render_overlays(...)
+            save_smoke_report(...)
+            append to summary_rows
+    write summary.csv
+
+"""
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser()
+    p.add_argument("--img-dir",         default=IMAGE_DIR)
+    p.add_argument("--model",           default="sam2.1_l.pt")
+    p.add_argument("--output-dir",      default=DEFAULT_OUTPUT_DIR)
+    p.add_argument("--output",          default=None)
+    p.add_argument("--total-budget",    type=int, default=128)
+    p.add_argument("--variants",        default="all")
+    p.add_argument("--checkpoint",      default="")
+    p.add_argument("--max-images",      type=int, default=None)
+    p.add_argument("--save-masks",      action="store_true", help="Save raw SAM masks and point coordinates to masks.npz for  postprocess experiments.")
+    p.add_argument("--run-name",        default=None,
+                   help="Optional run folder name under output-dir. Defaults to run_YYYYMMDD_HHMMSS.")
+    p.add_argument("--no-run-subdir",   action="store_true",
+                   help="Write directly into output-dir. Use only when intentionally overwriting/refreshing a run.")
+    
+    return p.parse_args()
+
+@dataclass(frozen=True)
+class VariantSpec:
+    name: str
+    total_budget: int = 128
+    uniform_fraction: float = 0.5
+    max_active_regions: Optional[int] = None
+    stage_quality_normalization: str = "raw"
+
+VARIANTS = [
+    VariantSpec(
+        name="UniformOnly-128",
+        uniform_fraction=1.0,
+        max_active_regions=None,
+        stage_quality_normalization="raw",
+    ),
+    VariantSpec(
+        name="WeightedOnly-128-raw",
+        uniform_fraction=0.0,
+        max_active_regions=None,
+        stage_quality_normalization="raw",
+    ),
+    VariantSpec(
+        name="Hybrid-MNone-raw",
+        uniform_fraction=0.5,
+        max_active_regions=None,
+        stage_quality_normalization="raw",
+    ),
+    VariantSpec(
+        name="Hybrid-M32-raw",
+        uniform_fraction=0.5,
+        max_active_regions=32,
+        stage_quality_normalization="raw",
+    ),
+    VariantSpec(
+        name="Hybrid-M32-raw-u0.25",
+        uniform_fraction=0.25,
+        max_active_regions=32,
+        stage_quality_normalization="raw",
+    ),
+    VariantSpec(
+        name="Hybrid-M32-raw-u0.75",
+        uniform_fraction=0.75,
+        max_active_regions=32,
+        stage_quality_normalization="raw",
+    ),
+    VariantSpec(
+        name="Hybrid-M32-rank_percentile",
+        uniform_fraction=0.5,
+        max_active_regions=32,
+        stage_quality_normalization="rank_percentile",
+    ),
+]
+
+
+
+@dataclass(frozen=True)
+class PrebudgetResult:
+    regions: list
+    pools: list[RegionCandidatePool]
+    img_shape: tuple[int, int]
+
+def run_pipeline(image_path: str):
+    swt = SWT_generator(img_path=image_path)
+    level_data = swt.generate()
+
+    threshold_builder = ThresholdBuilder(ThresholdConfig(mode=ThresholdMethods.QUANTILE))
+    morphology_builder = MorphologyBuilder(MorphologyConfig(mode=MorphologyMethods.ISOLATED_ONLY))
+    cc_builder = ConnectedComponentBuilder(ConnectedComponentConfig())
+    filter_builder = ComponentFilterBuilder(ComponentFilterConfig())
+
+    level_results = {}
+    for level in sorted(level_data.keys()):
+        m_tilde = level_data[level].normalized_response
+        binary_map, _ = threshold_builder.build(m_tilde, level)
+        cleaned_map, _ = morphology_builder.build(binary_map, level)
+        cc_result = cc_builder.build(cleaned_map, m_tilde, level)
+        filtered_result, _ = filter_builder.build(cc_result)
+        level_results[level] = filtered_result
+
+    assoc = CrossScaleAssociationBuilder(AssociationConfig()).build(level_results)
+    img_shape = level_data[sorted(level_data.keys())[0]].normalized_response.shape
+
+    sr_result = SamplingRegionBuilder(SamplingRegionConfig()).build(
+        level_results,
+        assoc,
+        img_shape,
+    )
+
+    return sr_result.regions, img_shape
+
+def build_pools_once(image_path: str) -> PrebudgetResult:
+    """As Budget Controller's input is `ReggionCandidatePool`, we need to build pool in this function."""
+    regions, img_shape = run_pipeline(image_path)
+
+    h1 = H1InteriorCandidateBuilder(H1Config()).build(regions, img_shape)
+    h2 = H2BoundaryOffsetCandidateBuilder(H2Config()).build(regions, img_shape)
+    h3 = H3RegionGridCandidateBuilder(H3Config()).build(regions)
+
+    score_result = RegionScoreBuilder(RegionScoreConfig()).build(
+        regions,
+        h1.diagnostics,
+    )
+
+    jitter_builder = JitterBuilder(JitterConfig())
+
+    pools = build_region_candidate_pools(
+        regions,
+        h1,
+        h2,
+        h3,
+        jitter_builder,
+        score_result.as_dict(),
+        img_shape,
+    )
+
+    return PrebudgetResult(
+        regions=regions,
+        pools=pools,
+        img_shape=img_shape,
+    )
+
+def get_variants() -> list[VariantSpec]:
+    # for variant in VARIANTS:
+    #     budget_config = BudgetConfig(
+    #         total_budget=variant.total_budget,
+    #         uniform_fraction=variant.uniform_fraction,
+    #         max_active_regions=variant.max_active_regions,
+    #     )
+
+    #     qd_config = QualityDiversityConfig(
+    #         stage_quality_normalization=StageQualityNormalization(
+    #             variant.stage_quality_normalization
+    #         )
+    #     )
+
+    #     controller = BudgetController(
+    #         budget_config=budget_config,
+    #         quality_diversity_config=qd_config,
+    #         uniform_config=UniformBranchConfig(),
+    #     )
+    return VARIANTS
+
+def run_prebudget_pipeline(image_path: str) -> PrebudgetResult:
+    """ 
+    x 범위: [0, W)
+    y 범위: [0, H)
+    image shape: (H, W)
+    """
+    regions, img_shape = run_pipeline(image_path)
+
+    h1 = H1InteriorCandidateBuilder(H1Config()).build(regions, img_shape)
+    h2 = H2BoundaryOffsetCandidateBuilder(H2Config()).build(regions, img_shape)
+    h3 = H3RegionGridCandidateBuilder(H3Config()).build(regions)
+
+    score_result = RegionScoreBuilder(RegionScoreConfig()).build(
+        regions,
+        h1.diagnostics,
+    )
+
+    jitter_builder = JitterBuilder(JitterConfig())
+    pools = build_region_candidate_pools(
+        regions,
+        h1,
+        h2,
+        h3,
+        jitter_builder,                         
+        score_result.as_dict(),
+        img_shape,
+    )
+
+    return PrebudgetResult(regions=regions, pools=pools, img_shape=img_shape)
+
+
+def load_sam_model(checkpoint_path) -> SAM:
+    # 전체 실행에서 딱 1번만 호출. 루프 안에서 재생성 금지.
+    model = SAM(checkpoint_path)
+
+    return model
+
+
+
+def allocate_queries(pools: list[RegionCandidatePool],img_shape: tuple[int, int],variant: VariantSpec,) -> tuple[list[FinalQuery], BudgetAllocationDiagnostic]:
+    """
+    여기서 points를 만들면 안됨. final_queries, diagnostic을 반환하는 것이 목표.
+    point 변환은 그 다음 단계
+
+    실제 BudgetConfig, QualityDiversityConfig, UniformBranchConfig, BudgetController 생성이 필요
+    """
+    budget_config = BudgetConfig(
+        total_budget=variant.total_budget,
+        uniform_fraction=variant.uniform_fraction,
+        max_active_regions=variant.max_active_regions,
+    )
+
+    qd_config = QualityDiversityConfig(
+        stage_quality_normalization=StageQualityNormalization(
+            variant.stage_quality_normalization
+        )
+    )
+
+    controller = BudgetController(
+        budget_config=budget_config,
+        quality_diversity_config=qd_config,
+        uniform_config=UniformBranchConfig(),
+    )
+
+    final_queries, diagnostic = controller.allocate(pools, img_shape)
+
+    return final_queries, diagnostic
+
+
+def final_queries_to_points(final_queries: list[FinalQuery], img_shape: tuple[int, int]) -> np.ndarray:
+    h, w = img_shape
+    points = np.array([[q.x, q.y] for q in final_queries], dtype=np.float32)
+
+    if points.ndim != 2 or points.shape[1] != 2:
+        raise ValueError(f"points must have shape (N, 2), got {points.shape}")
+
+    if not np.all((0 <= points[:, 0]) & (points[:, 0] < w)):
+        raise ValueError("Some x coordinates are out of image bounds.")
+
+    if not np.all((0 <= points[:, 1]) & (points[:, 1] < h)):
+        raise ValueError("Some y coordinates are out of image bounds.")
+
+    return points
+
+def extract_scores(result, expected_count: int) -> np.ndarray | None:
+    if getattr(result, "boxes", None) is not None:
+        conf = getattr(result.boxes, "conf", None)
+        if conf is not None:
+            if hasattr(conf, "detach"):
+                scores = conf.detach().cpu().numpy()
+            else:
+                scores = np.asarray(conf)
+
+            scores = scores.astype(np.float32)
+            if scores.shape[0] == expected_count:
+                return scores
+
+    return None
+
+def run_sam_predict(model, image_path: str, points:np.array) -> tuple[np.ndarray, float]:
+    # model.predict(source=image_path, points=points.tolist())
+    # result.masks.data 추출
+    # numpy mask array 변환
+    # SAM runtime 측정
+
+    if points.ndim != 2 or points.shape[1] != 2:
+        raise ValueError(f"points must have shape (N, 2), we got {points.shape}")
+
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+
+    start_time = time.time()
+    results = model.predict(image_path, points=points.tolist(), conf=0.0, verbose=True)
+
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+
+    end_time = time.time()
+    sam_time = end_time - start_time
+    print(f"SAM Inference Time : {sam_time * 1000:.2f} ms")
+
+    if not results:
+        raise RuntimeError("SAM returned empty results.")
+
+    # ultralytics predict()는 이미지당 결과 1개를 담은 list를 반환한다 -- 리스트 자체에는
+    # .masks 속성이 없으므로 반드시 results[0]을 거쳐야 한다 (Phase 1에서 확인된 API 형태).
+    result = results[0]
+    if result.masks is None:
+        raise RuntimeError("SAM returned result masks=None")
+
+    masks = result.masks.data
+
+    if hasattr(masks, "detach"):
+        masks = masks.detach().cpu().numpy()
+    else:
+        masks = np.asarray(masks)
+
+    scores = extract_scores(result, expected_count = masks.shape[0])
+
+    return masks, scores, sam_time
+
+def count_sources(final_queries: list[FinalQuery]) -> dict[str, int]:
+    counts = {
+        "weighted": 0,
+        "uniform": 0,
+        "backfill": 0,
+    }
+
+    for q in final_queries:
+        source = q.source
+        if source not in counts:
+            counts[source] = 0
+        counts[source] += 1
+
+    return counts
+
+def count_jitter_seed_copy(final_queries: list[FinalQuery]) -> dict[str, int]:
+    counts = {
+        "jit_seed": 0,
+        "jit_copy": 0,
+        "jit_unknown": 0,
+    }
+
+    for q in final_queries:
+        metadata = q.metadata or {}
+        jitter_info = metadata.get("jitter")
+
+        if not jitter_info:
+            continue
+
+        is_seed = jitter_info.get("is_seed")
+
+        if is_seed is True:
+            counts["jit_seed"] += 1
+        elif is_seed is False:
+            counts["jit_copy"] += 1
+        else:
+            counts["jit_unknown"] += 1
+
+    return counts
+
+def count_source_stages(final_queries: list[FinalQuery]) -> dict[str, int]:
+    counts = {
+        "H1": 0,
+        "H2": 0,
+        "H3": 0,
+    }
+
+    for q in final_queries:
+        stage = q.source_stage
+        if stage is None:
+            continue
+        if stage not in counts:
+            counts[stage] = 0
+        counts[stage] += 1
+
+    return counts
+
+def count_duplicate_mask_pairs(
+    masks_bool: np.ndarray,
+    iou_thresh: float = 0.98,
+) -> int:
+    n = masks_bool.shape[0]
+    if n <= 1:
+        return 0
+
+    flat = masks_bool.reshape(n, -1).astype(bool)
+    areas = flat.sum(axis=1)
+
+    duplicate_pairs = 0
+
+    for i in range(n):
+        if areas[i] == 0:
+            continue
+        for j in range(i + 1, n):
+            if areas[j] == 0:
+                continue
+
+            inter = np.logical_and(flat[i], flat[j]).sum()
+            union = areas[i] + areas[j] - inter
+
+            if union == 0:
+                continue
+
+            iou = inter / union
+            if iou > iou_thresh:
+                duplicate_pairs += 1
+
+    return duplicate_pairs
+
+
+def validate_sam_outputs(
+    final_queries: list[FinalQuery],
+    points: np.ndarray,
+    masks: np.ndarray,
+    img_shape: tuple[int, int],
+) -> dict:
+    h, w = img_shape
+    n_queries = len(final_queries)
+
+    report = {
+        "ok": True,
+        "errors": [],
+        "warnings": [],
+        "final_query_count": int(n_queries),
+        "points_sent": int(points.shape[0]) if points.ndim >= 1 else 0,
+        "masks_returned": int(masks.shape[0]) if masks.ndim >= 1 else 0,
+        "image_h": int(h),
+        "image_w": int(w),
+    }
+
+    # 1. points shape
+    if points.ndim != 2 or points.shape[1] != 2:
+        report["ok"] = False
+        report["errors"].append(f"points shape must be (N,2), got {points.shape}")
+        return report
+
+    # 2. query count vs point count
+    if points.shape[0] != n_queries:
+        report["ok"] = False
+        report["errors"].append(
+            f"points_sent={points.shape[0]} != final_query_count={n_queries}"
+        )
+
+    # 3. point in-bounds
+    x = points[:, 0]
+    y = points[:, 1]
+
+    in_bounds = (0 <= x) & (x < w) & (0 <= y) & (y < h)
+    report["in_bounds_count"] = int(in_bounds.sum())
+    report["out_of_bounds_count"] = int((~in_bounds).sum())
+
+    if not np.all(in_bounds):
+        report["ok"] = False
+        report["errors"].append(
+            f"{report['out_of_bounds_count']} points are out of image bounds"
+        )
+
+    # 4. masks shape
+    if masks is None:
+        report["ok"] = False
+        report["errors"].append("masks is None")
+        return report
+
+    if masks.ndim != 3:
+        report["ok"] = False
+        report["errors"].append(f"masks must have shape (N,H,W), got {masks.shape}")
+        return report
+
+    report["mask_h"] = int(masks.shape[-2])
+    report["mask_w"] = int(masks.shape[-1])
+
+    if masks.shape[0] != points.shape[0]:
+        report["ok"] = False
+        report["errors"].append(
+            f"masks_returned={masks.shape[0]} != points_sent={points.shape[0]}"
+        )
+
+    if masks.shape[-2:] != (h, w):
+        report["ok"] = False
+        report["errors"].append(
+            f"mask shape {masks.shape[-2:]} != image shape {(h, w)}"
+        )
+
+    # 5. mask binary/area stats
+    masks_bool = masks > 0.5
+    areas = masks_bool.reshape(masks_bool.shape[0], -1).sum(axis=1)
+
+    report["empty_mask_count"] = int(np.sum(areas == 0))
+    report["min_mask_area"] = int(areas.min()) if len(areas) else 0
+    report["max_mask_area"] = int(areas.max()) if len(areas) else 0
+    report["mean_mask_area"] = float(areas.mean()) if len(areas) else 0.0
+
+    image_area = h * w
+    too_large = areas > image_area * 0.95
+    too_small = areas < 4
+
+    report["too_large_mask_count"] = int(too_large.sum())
+    report["too_small_mask_count"] = int(too_small.sum())
+
+    if report["empty_mask_count"] > 0:
+        report["warnings"].append(
+            f"{report['empty_mask_count']} masks are empty"
+        )
+
+    if report["too_large_mask_count"] > 0:
+        report["warnings"].append(
+            f"{report['too_large_mask_count']} masks cover >95% of the image"
+        )
+
+    if report["too_small_mask_count"] > 0:
+        report["warnings"].append(
+            f"{report['too_small_mask_count']} masks have area < 4 px"
+        )
+
+    # 6. duplicate rough check
+    duplicate_count = count_duplicate_mask_pairs(masks_bool, iou_thresh=0.98)
+    report["duplicate_iou_098_count"] = int(duplicate_count)
+
+    return report
+
+def save_outputs(out_dir: str, smoke_report: dict) -> None:
+    """smoke_report.json 저장. mask/overlay 파일 저장은 아직 미결정(E번 항목) -- 지금은
+    validate_sam_outputs()의 report + 진단 정보만 남긴다."""
+    os.makedirs(out_dir, exist_ok=True)
+
+    with open(os.path.join(out_dir, "smoke_report.json"), "w", encoding="utf-8") as f:
+        json.dump(smoke_report, f, ensure_ascii=False, indent=2)
+
+def write_summary_csv(summary_rows: list[dict], out_path: str) -> None:
+    if not summary_rows:
+        return
+
+    fieldnames = list(summary_rows[0].keys())
+
+    with open(out_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(summary_rows)
+
+def render_points_overlay(image_path: str, final_queries: list[FinalQuery], out_path: str) -> None:
+    img_bgr = cv2.imread(image_path)
+    if img_bgr is None:
+        raise FileNotFoundError(image_path)
+
+    colors = {
+        "weighted": (255, 255, 0),   # cyan in BGR
+        "uniform": (0, 255, 255),    # yellow in BGR
+        "backfill": (255, 0, 255),   # magenta in BGR
+    }
+
+    overlay = img_bgr.copy()
+    for q in final_queries:
+        color = colors.get(q.source, (255, 255, 255))
+        cv2.circle(
+            overlay,
+            (int(round(q.x)), int(round(q.y))),
+            3,
+            color,
+            -1,
+            lineType=cv2.LINE_AA,
+        )
+
+    cv2.imwrite(out_path, overlay)
+
+def render_mask_union_overlay(
+    image_path: str,
+    masks: np.ndarray,
+    final_queries: list[FinalQuery],
+    out_path: str,
+    alpha: float = 0.45,
+) -> None:
+    img_bgr = cv2.imread(image_path)
+    if img_bgr is None:
+        raise FileNotFoundError(image_path)
+
+    masks_bool = masks > 0.5
+    union = np.any(masks_bool, axis=0)
+
+    overlay = img_bgr.copy()
+    green = np.array([0, 255, 0], dtype=np.uint8)
+    overlay[union] = (
+        (1 - alpha) * overlay[union] + alpha * green
+    ).astype(np.uint8)
+
+    # point도 같이 표시
+    for q in final_queries:
+        cv2.circle(
+            overlay,
+            (int(round(q.x)), int(round(q.y))),
+            2,
+            (0, 0, 255),
+            -1,
+            lineType=cv2.LINE_AA,
+        )
+
+    cv2.imwrite(out_path, overlay)
+
+def resolve_run_output_dir(base_output_dir: str, run_name: Optional[str], no_run_subdir: bool) -> str:
+    """Return a run-scoped output dir so repeated executions do not overwrite summary.csv.
+
+    Existing variant folders can still be refreshed intentionally with --no-run-subdir, but the default
+    is a timestamped run directory because summary.csv represents one execution, not the whole archive.
+    """
+    if no_run_subdir:
+        return base_output_dir
+    if run_name is None:
+        run_name = datetime.now().strftime("run_%Y%m%d_%H%M%S")
+    return os.path.join(base_output_dir, run_name)
+
+def save_mask_npz(out_dir: str, masks: np.ndarray, points: np.ndarray, scores: np.ndarray) -> None:
+    """
+    Save raw SAM masks and point coordinates for postprocess experiment
+    """
+
+    os.makedirs(out_dir, exist_ok=True)
+
+    np.savez_compressed(
+        os.path.join(out_dir, "masks.npz"),
+        masks=(masks > 0.5).astype(np.bool_),
+        points=points.astype(np.float32),
+        scores = scores.astype(np.float32) if scores is not None else np.array([], dtype=np.float32),
+    )
+
+def summarize_scores(scores: np.ndarray | None) -> dict:
+    if scores is None:
+        return {
+            "scores_available": False,
+            "score_count": 0,
+            "score_min": "",
+            "score_max": "",
+            "score_mean": "",
+            "score_median": "",
+            "score_below_025_count": "",
+        }
+
+    scores = np.asarray(scores, dtype=np.float32)
+    return {
+        "scores_available": True,
+        "score_count": int(scores.shape[0]),
+        "score_min": float(scores.min()),
+        "score_max": float(scores.max()),
+        "score_mean": float(scores.mean()),
+        "score_median": float(np.median(scores)),
+        "score_below_025_count": int(np.sum(scores <= 0.25)),
+    }
+
+def main():
+    args = parse_args()
+
+    checkpoint = args.checkpoint or args.model or CHECKPOINT
+    if not os.path.isabs(checkpoint):
+        checkpoint = os.path.join(_JUNGMIN_ROOT, checkpoint)
+
+    model = load_sam_model(checkpoint)
+
+    img_dir = args.img_dir
+    images = [
+        f for f in sorted(os.listdir(img_dir))
+        if f.lower().endswith((".jpg", ".png", ".jpeg"))
+    ]
+    if args.max_images is not None:
+        images = images[: args.max_images]
+
+    requested_variants = None
+    if args.variants and args.variants.lower() != "all":
+        requested_variants = {name.strip() for name in args.variants.split(",")}
+
+    variants = [
+        v for v in get_variants()
+        if requested_variants is None or v.name in requested_variants
+    ]
+
+    if not variants:
+        raise ValueError(f"No variants selected from args.variants={args.variants!r}")
+
+    output_dir = resolve_run_output_dir(args.output_dir, args.run_name, args.no_run_subdir)
+    os.makedirs(output_dir, exist_ok=True)
+    summary_csv_path = os.path.join(output_dir, "summary.csv")
+
+    summary_rows = []
+
+    for image in images:
+        image_path = os.path.join(img_dir, image)
+        image_stem = os.path.splitext(image)[0]
+
+        print(f"\n[image] {image}")
+
+        pipeline_start = time.time()
+        try:
+            prebudget = build_pools_once(image_path)
+            pipeline_sec = time.time() - pipeline_start
+        except Exception as e:
+            pipeline_sec = time.time() - pipeline_start
+            for variant in variants:
+                summary_rows.append({
+                    "image": image,
+                    "variant": variant.name,
+                    "status": "pipeline_failed",
+                    "error": repr(e),
+                    "pipeline_sec": pipeline_sec,
+                })
+            continue
+
+        for variant in variants:
+            variant = replace(variant, total_budget=args.total_budget)
+            variant_out_dir = os.path.join(output_dir, variant.name, image_stem)
+            os.makedirs(variant_out_dir, exist_ok=True)
+
+            allocate_sec = 0.0
+            sam_time = 0.0
+
+            try:
+                allocate_start = time.time()
+                final_queries, diagnostic = allocate_queries(
+                    prebudget.pools,
+                    prebudget.img_shape,
+                    variant,
+                )
+                allocate_sec = time.time() - allocate_start
+
+                points = final_queries_to_points(final_queries, prebudget.img_shape)
+                masks, scores, sam_time = run_sam_predict(model, image_path, points)
+
+                report = validate_sam_outputs(
+                    final_queries=final_queries,
+                    points=points,
+                    masks=masks,
+                    img_shape=prebudget.img_shape,
+                )
+
+                render_points_overlay(
+                    image_path=image_path,
+                    final_queries=final_queries,
+                    out_path=os.path.join(variant_out_dir, "points_overlay.png"),
+                )
+
+                render_mask_union_overlay(
+                    image_path=image_path,
+                    masks=masks,
+                    final_queries=final_queries,
+                    out_path=os.path.join(variant_out_dir, "mask_union_overlay.png"),
+                )
+                if args.save_masks:
+                    save_mask_npz(out_dir=variant_out_dir, masks=masks, points=points, scores=scores)
+
+                source_counts = count_sources(final_queries)
+                stage_counts = count_source_stages(final_queries)
+                jitter_counts = count_jitter_seed_copy(final_queries)
+
+                smoke_report = {
+                    "image": image,
+                    "image_path": image_path,
+                    "variant": {
+                        "name": variant.name,
+                        "total_budget": variant.total_budget,
+                        "uniform_fraction": variant.uniform_fraction,
+                        "max_active_regions": variant.max_active_regions,
+                        "stage_quality_normalization": variant.stage_quality_normalization,
+                    },
+                    "checkpoint": checkpoint,
+                    "img_shape": list(prebudget.img_shape),
+                    "diagnostic": diagnostic.__dict__,
+                    "validation": report,
+                    "timings": {
+                        "pipeline_sec": pipeline_sec,
+                        "allocate_sec": allocate_sec,
+                        "sam_sec": sam_time,
+                    },
+                    "source_counts": source_counts,
+                    "stage_counts": stage_counts,
+                    "jitter_counts": jitter_counts,
+                    "artifacts": {
+                        "points_overlay": "points_overlay.png",
+                        "mask_union_overlay": "mask_union_overlay.png",
+                        "masks_npz": "masks.npz" if args.save_masks else None
+                    }
+                }
+
+                save_outputs(variant_out_dir, smoke_report)
+
+                score_stats = summarize_scores(scores)
+
+                summary_row = {
+                    "image": image,
+                    "variant": variant.name,
+                    "status": "ok" if report["ok"] else "validation_failed",
+                    "error": "; ".join(report["errors"]),
+                    "final_query_count": len(final_queries),
+                    "points_sent": int(points.shape[0]),
+                    "masks_returned": int(masks.shape[0]),
+                    "mask_shape": str(tuple(masks.shape)),
+                    "image_h": report.get("image_h", ""),
+                    "image_w": report.get("image_w", ""),
+                    "in_bounds_count": report.get("in_bounds_count", 0),
+                    "out_of_bounds_count": report.get("out_of_bounds_count", 0),
+                    "empty_mask_count": report.get("empty_mask_count", 0),
+                    "too_large_mask_count": report.get("too_large_mask_count", 0),
+                    "too_small_mask_count": report.get("too_small_mask_count", 0),
+                    "duplicate_iou_098_count": report.get("duplicate_iou_098_count", 0),
+                    "weighted_count": source_counts.get("weighted", 0),
+                    "uniform_count": source_counts.get("uniform", 0),
+                    "backfill_count": source_counts.get("backfill", 0),
+                    "H1": stage_counts.get("H1", 0),
+                    "H2": stage_counts.get("H2", 0),
+                    "H3": stage_counts.get("H3", 0),
+                    "jit_seed": jitter_counts.get("jit_seed", 0),
+                    "jit_copy": jitter_counts.get("jit_copy", 0),
+                    "pipeline_sec": pipeline_sec,
+                    "allocate_sec": allocate_sec,
+                    "sam_sec": sam_time,
+                }
+
+            except Exception as e:
+                summary_row = {
+                    "image": image,
+                    "variant": variant.name,
+                    "status": "failed",
+                    "error": repr(e),
+                    "pipeline_sec": pipeline_sec,
+                    "allocate_sec": allocate_sec,
+                    "sam_sec": sam_time,
+                }
+                summary_row.update({
+                    "scores_available": score_stats["scores_available"],
+                    "score_count": score_stats["score_count"],
+                    "score_min": score_stats["score_min"],
+                    "score_max": score_stats["score_max"],
+                    "score_mean": score_stats["score_mean"],
+                    "score_median": score_stats["score_median"],
+                    "score_below_025_count": score_stats["score_below_025_count"],
+                })
+
+            summary_rows.append(summary_row)
+            write_summary_csv(summary_rows, summary_csv_path)
+
+    write_summary_csv(summary_rows, summary_csv_path)
+    print(f"\nSaved summary: {summary_csv_path}")
+
+if __name__ == "__main__":
+    main()

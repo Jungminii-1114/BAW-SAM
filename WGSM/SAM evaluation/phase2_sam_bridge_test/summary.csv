@@ -1,0 +1,2 @@
+image,variant,status,error,final_query_count,points_sent,masks_returned,mask_shape,image_h,image_w,in_bounds_count,out_of_bounds_count,empty_mask_count,too_large_mask_count,too_small_mask_count,duplicate_iou_098_count,weighted_count,uniform_count,backfill_count,H1,H2,H3,jit_seed,jit_copy,pipeline_sec,allocate_sec,sam_sec
+000000000139.jpg,UniformOnly-128,validation_failed,masks_returned=126 != points_sent=128,128,128,126,"(126, 426, 640)",426,640,128,0,0,0,0,159,0,128,0,0,0,0,0,0,0.675457239151001,0.05809426307678223,0.9918975830078125

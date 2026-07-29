@@ -1,0 +1,4 @@
+variant,n_images,masks_after_mean,retention_ratio_mean,removed_by_quality_mean,removed_by_size_mean,removed_by_duplicate_mean,kept_via_containment_mean,dup_before_mean,dup_after_mean,dup_reduction_mean,score_mean_before_mean,score_mean_after_mean,area_mean_before_mean,area_mean_after_mean
+Hybrid-M32-rank_percentile,5,37.0,0.2890625,7.4,0.0,83.6,14.4,905.0,0.0,905.0,0.8422763466835022,0.8144240975379944,55905.5109375,19479.39023504306
+Hybrid-M32-raw,5,39.2,0.30625,8.0,0.0,80.8,15.8,877.8,0.0,877.8,0.841026508808136,0.8098704576492309,55181.4171875,19507.15385574429
+UniformOnly-128,5,32.6,0.2546875,6.0,0.0,89.4,13.2,1073.8,0.0,1073.8,0.8729739665985108,0.8309448003768921,65215.94375,22480.788187134505

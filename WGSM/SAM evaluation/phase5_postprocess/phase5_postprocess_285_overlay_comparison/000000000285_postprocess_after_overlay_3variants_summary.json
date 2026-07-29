@@ -1,0 +1,81 @@
+[
+  {
+    "variant": "UniformOnly-128",
+    "overlay": "/home/ljm/Documents/Codex/remote/Jungmin/WGSM/SAM evaluation/phase5_postprocess/phase5_postprocess_uniform_scores_5img/UniformOnly-128/000000000285/postprocess_after_overlay.png",
+    "kept": 9,
+    "removed_quality": 2,
+    "removed_size": 0,
+    "removed_duplicate": 117,
+    "dup_before": 3733,
+    "dup_after": 0,
+    "score_mean_before": 0.9574335813522339,
+    "score_mean_after": 0.8477590084075928,
+    "area_mean_before": 199991.484375,
+    "area_mean_after": 45590.77777777778,
+    "kept_indices": [
+      83,
+      9,
+      82,
+      114,
+      36,
+      22,
+      23,
+      8,
+      11
+    ]
+  },
+  {
+    "variant": "Hybrid-M32-raw",
+    "overlay": "/home/ljm/Documents/Codex/remote/Jungmin/WGSM/SAM evaluation/phase5_postprocess/phase5_postprocess_hybrid_m32_raw_rank_5img/Hybrid-M32-raw/000000000285/postprocess_after_overlay.png",
+    "kept": 12,
+    "removed_quality": 3,
+    "removed_size": 0,
+    "removed_duplicate": 113,
+    "dup_before": 2571,
+    "dup_after": 0,
+    "score_mean_before": 0.9289907217025757,
+    "score_mean_after": 0.8352329730987549,
+    "area_mean_before": 163699.703125,
+    "area_mean_after": 34290.333333333336,
+    "kept_indices": [
+      29,
+      65,
+      108,
+      120,
+      19,
+      80,
+      116,
+      75,
+      17,
+      95,
+      7,
+      46
+    ]
+  },
+  {
+    "variant": "Hybrid-M32-rank_percentile",
+    "overlay": "/home/ljm/Documents/Codex/remote/Jungmin/WGSM/SAM evaluation/phase5_postprocess/phase5_postprocess_hybrid_m32_raw_rank_5img/Hybrid-M32-rank_percentile/000000000285/postprocess_after_overlay.png",
+    "kept": 10,
+    "removed_quality": 1,
+    "removed_size": 0,
+    "removed_duplicate": 117,
+    "dup_before": 2875,
+    "dup_after": 0,
+    "score_mean_before": 0.9452889561653137,
+    "score_mean_after": 0.8470677137374878,
+    "area_mean_before": 171453.0,
+    "area_mean_after": 40391.2,
+    "kept_indices": [
+      102,
+      65,
+      109,
+      115,
+      21,
+      80,
+      19,
+      96,
+      42,
+      9
+    ]
+  }
+]

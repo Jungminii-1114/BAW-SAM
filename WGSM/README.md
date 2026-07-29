@@ -457,9 +457,10 @@ rank 1등을 쉽게 차지하는 "sparse-stage bonus"로 추정되며 아직 해
 
 이 두 축(`max_active_regions`, `stage_quality_normalization`) 및 `uniform_fraction`을
 조합한 7개 대표 variant(`UniformOnly-128`, `WeightedOnly-128-raw`,
-`Hybrid-MNone/M32/M24-raw`, `Hybrid-M32/M24/MNone-rank_percentile`)의 snapshot 단계
-비교 결과와 재현 명령어는 `WGSM/EXPERIMENT_LOG.md`, 시각화 산출물은
-`WGSM/Budget Controller Visualization/<M>_<norm>[_<u>]/`에 있다.
+`Hybrid-MNone/M32/M24-raw`, `Hybrid-M32/M24/MNone-rank_percentile`) 각각의 의미/역할/
+해석은 `WGSM/VARIANTS.md`에 정리했다. snapshot 단계 비교 결과 수치와 재현 명령어는
+`WGSM/EXPERIMENT_LOG.md`, 시각화 산출물은 `WGSM/Budget Controller Visualization/<M>_<norm>[_<u>]/`에
+있다.
 
 ## 외부 리뷰로 발견된 정합성 문제 10건 — 재검증 결과
 

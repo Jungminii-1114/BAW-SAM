@@ -119,3 +119,802 @@ tie fix는 H3의 tier-상수 동점 그룹에도 똑같이 적용되는데, 이 
 - "Hybrid-TopKRegion" 이름은 config.py 주석에는 반영됐지만 WGSM/README.md에는 아직 없음.
 - SAM 연동 후: GT hit recall, small/medium/large recall, IoU@0.5/0.75 recall, unique GT hit
   count, redundancy, runtime -- 이 표의 7개 variant를 그대로 재사용해서 비교.
+
+## Phase 5 — Postprocess Smoke Test
+
+### Goal
+
+Phase 5의 목적은 SAM point-prompt 결과에 대해 실제 postprocess 로직이 정상적으로 작동하는지 확인하고, postprocess 이후에도 각 prompt selection variant가 어떤 차이를 보이는지 분석하는 것이다.
+
+특히 이번 단계에서는 다음 질문을 확인했다.
+
+1. SAM이 반환한 mask 128개를 postprocess에 넣었을 때 중복 mask가 실제로 줄어드는가?
+2. `UniformOnly-128`과 Hybrid 계열 사이에 postprocess 이후에도 차이가 남는가?
+3. postprocess 이후 살아남은 mask/point가 실제 객체 쪽에 더 의미 있게 배치되는가?
+4. Phase 6 GT metric으로 넘어갈 만한 대표 variant가 무엇인가?
+
+---
+
+### Input Setting
+
+사용한 입력은 Phase 5용으로 저장한 SAM 결과이다.
+
+```text
+WGSM/SAM evaluation/phase5_postprocess/
+```
+
+비교한 variant는 다음 3개이다.
+
+| Variant | Description |
+|---|---|
+| `UniformOnly-128` | 전체 budget 128개를 uniform point로만 사용 |
+| `Hybrid-M32-raw` | uniform 64 + weighted 64, max_active_regions=32, raw quality 사용 |
+| `Hybrid-M32-rank_percentile` | uniform 64 + weighted 64, max_active_regions=32, stage-local rank percentile quality 사용 |
+
+사용한 이미지는 기존 canonical 5장이다.
+
+```text
+000000000139.jpg
+000000000285.jpg
+000000000632.jpg
+000000000724.jpg
+000000000776.jpg
+```
+
+각 조합에서 SAM output은 다음 조건을 만족했다.
+
+- `points_sent = 128`
+- `masks_returned = 128`
+- `masks.npz` 저장 완료
+- `masks`, `points`, `scores`가 모두 저장됨
+- `scores.shape == (128,)`
+- `masks.shape == (128, H, W)`
+
+---
+
+### Postprocess Pipeline
+
+현재 구현한 postprocess는 다음 3단계로 구성된다.
+
+#### 1. Quality Filter
+
+SAM이 반환한 `pred_score`를 사용하여 낮은 confidence mask를 제거한다.
+
+```text
+score < pred_iou_thresh
+```
+
+현재 기본값:
+
+```text
+pred_iou_thresh = 0.5
+```
+
+주의할 점은 `stability_thresh`는 현재 사용하지 않는다.
+Ultralytics SAM의 high-level point-prompt `predict()` API에서는 stability score가 직접 노출되지 않기 때문이다. Stability score는 segment-everything 경로에서는 계산되지만, 현재 우리가 사용하는 point-prompt path에서는 `result.boxes.conf` 형태의 단일 predicted score만 사용할 수 있다.
+
+따라서 현재 Phase 5에서는 다음과 같이 처리한다.
+
+```text
+stability_filter_applied = False
+stability_filter_reason = "ultralytics point-prompt Results API does not expose stability scores"
+```
+
+#### 2. Size Filter
+
+너무 작거나 너무 큰 mask를 제거한다.
+
+```text
+area < min_mask_area_px
+area > image_area * max_mask_area_ratio
+```
+
+현재 기본값:
+
+```text
+min_mask_area_px = 16
+max_mask_area_ratio = 0.98
+```
+
+#### 3. Duplicate / Containment Filter
+
+남은 mask들을 score 내림차순으로 정렬한 뒤 greedy NMS 방식으로 중복 mask를 제거한다.
+
+두 mask 사이에서 계산하는 값은 다음과 같다.
+
+```text
+IoU(A, B) = |A ∩ B| / |A ∪ B|
+AreaSimilarity(A, B) = min(|A|, |B|) / max(|A|, |B|)
+Containment(A, B) = |A ∩ B| / min(|A|, |B|)
+```
+
+중복 제거 조건은 다음과 같다.
+
+```text
+IoU > duplicate_iou_thresh
+AND
+AreaSimilarity > duplicate_area_similarity_thresh
+```
+
+현재 기본값:
+
+```text
+duplicate_iou_thresh = 0.92
+duplicate_area_similarity_thresh = 0.92
+containment_preservation_thresh = 0.85
+```
+
+Containment rule은 "큰 물체 안의 작은 물체"를 duplicate로 잘못 제거하지 않기 위한 예외 규칙이다.
+예를 들어 큰 곰 mask와 곰의 일부 부위 mask는 많이 겹칠 수 있지만, 두 mask의 면적 차이가 충분히 크다면 서로 다른 의미 있는 mask일 가능성이 있다.
+
+---
+
+### Unit Smoke Test
+
+간단한 synthetic mask 4개로 postprocess 동작을 검증했다.
+
+입력:
+
+- mask 0: 정상 mask, score 0.90
+- mask 1: mask 0과 동일한 duplicate, score 0.80
+- mask 2: 낮은 score, score 0.40
+- mask 3: 이미지 전체를 덮는 huge mask, score 0.95
+
+결과:
+
+```text
+kept_indices: [0]
+removed_by_quality: [2]
+removed_by_size: [3]
+removed_by_duplicate: [1]
+kept_via_containment: []
+```
+
+해석:
+
+- score가 낮은 mask 2는 quality filter에서 제거됨
+- 전체 이미지를 덮는 mask 3은 size filter에서 제거됨
+- mask 0과 동일한 mask 1은 duplicate filter에서 제거됨
+- 최종적으로 mask 0만 유지됨
+
+따라서 `quality → size → duplicate` 순서와 `kept_indices` 기반 provenance 추적이 정상적으로 작동함을 확인했다.
+
+---
+
+### Phase 5 Result — 5 Images × 3 Variants
+
+Postprocess 후 variant별 평균 결과는 다음과 같다.
+
+| Variant | Masks After Mean | Retention Ratio | Duplicate IoU>0.98 Before | Duplicate IoU>0.98 After | Removed by Duplicate Mean |
+|---|---:|---:|---:|---:|---:|
+| `UniformOnly-128` | 32.6 | 25.5% | 1073.8 | 0.0 | 89.4 |
+| `Hybrid-M32-raw` | 39.2 | 30.6% | 877.8 | 0.0 | 80.8 |
+| `Hybrid-M32-rank_percentile` | 37.0 | 28.9% | 905.0 | 0.0 | 83.6 |
+
+주요 관찰:
+
+1. 모든 variant에서 postprocess 후 `duplicate_iou_098_count_after = 0`이 되었다.
+2. 즉 현재 duplicate filter는 near-duplicate mask 제거에는 매우 강하게 작동한다.
+3. `Hybrid-M32-raw`가 postprocess 이후 평균적으로 가장 많은 mask를 유지했다.
+4. `UniformOnly-128`은 평균적으로 가장 적은 mask를 유지했다.
+5. `Hybrid-M32-rank_percentile`은 두 variant 사이의 중간 정도 결과를 보였다.
+
+---
+
+### Per-Image Result
+
+| Image | UniformOnly-128 | Hybrid-M32-raw | Hybrid-M32-rank_percentile |
+|---|---:|---:|---:|
+| `000000000139` | 57 | 74 | 73 |
+| `000000000285` | 9 | 12 | 10 |
+| `000000000632` | 44 | 51 | 47 |
+| `000000000724` | 33 | 40 | 36 |
+| `000000000776` | 20 | 19 | 19 |
+
+해석:
+
+- 5장 중 4장에서 `Hybrid-M32-raw`가 `UniformOnly-128`보다 더 많은 postprocessed mask를 유지했다.
+- `000000000776`에서는 거의 동률이다.
+- 특히 `000000000285`는 duplicate가 매우 심한 extreme case였는데, 이 경우에도 `Hybrid-M32-raw`가 `UniformOnly-128`보다 더 많은 mask를 유지했다.
+
+---
+
+### Qualitative Observation — 000000000285
+
+`000000000285.jpg`는 곰이 크게 등장하는 이미지이며, Uniform sampling에서 duplicate mask가 매우 많이 발생한 extreme case이다.
+
+Postprocess 전 duplicate 수:
+
+| Variant | Duplicate IoU>0.98 Before |
+|---|---:|
+| `UniformOnly-128` | 3733 |
+| `Hybrid-M32-raw` | 2571 |
+| `Hybrid-M32-rank_percentile` | 2875 |
+
+Postprocess 후 결과:
+
+| Variant | Kept Masks | Removed by Quality | Removed by Size | Removed by Duplicate | Duplicate After |
+|---|---:|---:|---:|---:|---:|
+| `UniformOnly-128` | 9 | 2 | 0 | 117 | 0 |
+| `Hybrid-M32-raw` | 12 | 3 | 0 | 113 | 0 |
+| `Hybrid-M32-rank_percentile` | 10 | 1 | 0 | 117 | 0 |
+
+육안 확인 결과, `Hybrid-M32-raw`와 `Hybrid-M32-rank_percentile`은 `UniformOnly-128`이 놓친 오른쪽 눈 위치에 점을 정확히 유지했다(3-variant overlay 비교 `phase5_postprocess_285_overlay_comparison/000000000285_postprocess_after_overlay_3variants.png` 참고). `UniformOnly-128`의 kept point 9개는 배경(4개), 양쪽 귀(2개), 코 근처(2개, 서로 인접), 배경(1개)로 구성되어 눈 위치를 전혀 포함하지 못한 반면, Hybrid 두 variant는 배경/귀에 쓰는 점 수는 비슷하면서도 얼굴 쪽 점을 눈-뺨-코-입 네 곳으로 분산시켜 작고 고대비인 눈 구조를 놓치지 않았다.
+
+이는 WGSM-guided prompt가 단순히 공간적으로 균일한 point를 뿌리는 것보다, 객체의 작고 뚜렷한 하위 구조(눈처럼 wavelet 응답이 강한 위치) 근처에 더 유효한 prompt를 배치할 가능성을 시사한다.
+
+다만 이 관찰은 아직 qualitative evidence이며, 실제 성능 향상으로 주장하려면 GT 기반 recall metric이 필요하다.
+
+---
+
+### Current Interpretation
+
+현재 Phase 5 결과는 다음과 같이 해석할 수 있다.
+
+```text
+Hybrid-M32-raw는 UniformOnly-128보다 postprocess 이후 더 많은 non-duplicate mask를 유지한다.
+또한 000000000285.jpg의 qualitative overlay에서는 Uniform이 놓친 눈 위치를 Hybrid 두 variant가
+정확히 포착하는 경향이 관찰되었다.
+```
+
+이는 다음 주장으로 이어질 수 있다.
+
+```text
+WGSM-guided hybrid prompt selection may allocate the fixed SAM prompt budget more object-awarely than uniform prompt selection.
+```
+
+하지만 아직 확정 결론은 아니다.
+
+현재 postprocess는 mask score, size, duplicate 여부만 판단한다.
+즉 postprocess 자체는 이 mask가 실제 GT object와 맞는지 알지 못한다.
+따라서 retained mask 수가 곧 object recall 향상을 의미하지는 않는다.
+
+---
+
+### Limitations
+
+현재 Phase 5 결과의 한계는 다음과 같다.
+
+1. GT annotation을 사용하지 않았다.
+2. retained mask count는 실제 object recall과 다르다.
+3. `duplicate_iou_098_count_after = 0`은 좋은 신호지만, 너무 공격적인 duplicate 제거일 가능성도 있다.
+4. `stability_thresh`는 현재 API 한계로 사용하지 못한다.
+5. `000000000285`의 qualitative observation은 의미 있지만, 단일 이미지 사례이므로 일반화할 수 없다.
+6. `Hybrid-M32-rank_percentile`은 H2 sparse-stage bonus 문제를 아직 가지고 있다.
+
+---
+
+### Decision After Phase 5
+
+Phase 6 GT metric의 대표 비교군은 다음 3개로 시작하는 것이 적절해 보인다.
+
+| Role | Variant |
+|---|---|
+| Baseline | `UniformOnly-128` |
+| Main Hybrid Candidate | `Hybrid-M32-raw` |
+| Normalization Variant | `Hybrid-M32-rank_percentile` |
+
+현재까지의 evidence 기준으로는 `Hybrid-M32-raw`가 가장 안정적인 대표 hybrid 후보이다.
+
+---
+
+### Next Step — Phase 6 GT Metric
+
+다음 단계는 GT annotation 기반 metric이다.
+
+우선 COCO val2017 이미지들을 사용하고 있으므로, COCO annotation 파일을 확인해야 한다.
+
+필요한 파일:
+
+```text
+data/annotations/instances_val2017.json
+```
+
+현재 확인 결과 해당 파일은 존재하지 않았다.
+
+```bash
+ls -lh data/annotations/instances_val2017.json
+# No such file or directory
+```
+
+따라서 Phase 6을 위해 먼저 COCO annotation 파일을 확보해야 한다.
+
+Phase 6 최소 metric은 다음과 같이 시작한다.
+
+1. COCO GT annotation 로딩
+2. GT segmentation mask 생성
+3. postprocess 후 SAM mask와 GT mask 간 IoU matrix 계산
+4. greedy matching
+5. class-agnostic recall 계산
+
+최소 지표:
+
+```text
+Recall@0.50
+Recall@0.75
+Recall@[0.50:0.95]
+unique_gt_hit_count
+predicted_mask_count_after
+duplicate/redundancy
+```
+
+이후 확장 지표:
+
+```text
+small / medium / large object recall
+runtime
+variant별 recall-redundancy tradeoff
+```
+
+---
+
+### Summary
+
+Phase 5는 성공적으로 통과했다.
+
+- SAM output score 저장 정상
+- `masks.npz` 저장 정상
+- Postprocessor unit smoke test 통과
+- 5 images × 3 variants postprocess summary 생성
+- 모든 variant에서 duplicate IoU>0.98 after = 0
+- `Hybrid-M32-raw`가 평균 retained mask 수에서 가장 우수
+- 285.jpg qualitative overlay에서 Uniform이 놓친 눈 위치를 Hybrid 두 variant가 정확히 포착하는 경향 확인
+
+다음 핵심 과제는 COCO annotation을 확보하고, Phase 6 GT metric으로 실제 recall 개선 여부를 검증하는 것이다.
+
+---
+
+## Phase 6 — LVIS GT Metric Smoke Test
+
+> Update: COCO `instances_val2017.json`은 없었지만, 프로젝트에 이미 LVIS annotation이 존재했다.
+> 따라서 Phase 6 smoke test는 COCO가 아니라 LVIS val annotation으로 먼저 진행했다.
+
+확인된 LVIS annotation 파일:
+
+```text
+data/annotations/lvis_v1_val.json
+data/annotations/lvis_v1_train.json
+```
+
+초기 5개 canonical image가 모두 `lvis_v1_val.json`에 포함되어 있음을 확인했다.
+
+| Image ID | LVIS val 포함 | GT instance count |
+|---:|---:|---:|
+| 139 | yes | 18 |
+| 285 | yes | 1 |
+| 632 | yes | 80 |
+| 724 | yes | 4 |
+| 776 | yes | 4 |
+
+`pycocotools` 설치 후, LVIS segmentation decode smoke test도 통과했다.
+
+대표 확인 이미지:
+
+```text
+image_id = 285
+image_shape = (640, 586)
+GT annotation count = 1
+decoded mask shape = (640, 586)
+decoded mask area = 280198
+```
+
+즉 SAM mask shape와 LVIS GT mask shape가 일치하여 별도 resize/coordinate transform 없이 IoU 계산이 가능하다.
+
+---
+
+### Phase 6 Metric Definition
+
+이번 smoke test에서는 class-agnostic recall만 계산했다.
+
+각 이미지/variant에 대해:
+
+1. `masks.npz`에서 SAM masks/scores 로딩
+2. `Postprocessor(PostprocessConfig()).apply(...)` 적용
+3. LVIS GT segmentation을 binary mask로 decode
+4. 각 GT instance마다 postprocess 후 pred mask들과 IoU 계산
+5. 각 GT에 대해 `max IoU`를 취함
+6. threshold별 recall 계산
+
+사용 지표:
+
+```text
+Recall@0.50
+Recall@0.75
+mean Recall@[0.50:0.95]
+max_iou_mean
+max_iou_max
+pred_after
+duplicate_iou_098_count before/after
+```
+
+주의: 현재 구현은 class-agnostic hit 여부를 보는 smoke metric이다. LVIS official AP/AR는 아니며, mask proposal quality를 빠르게 비교하기 위한 내부 진단 지표다.
+
+결과 저장 위치:
+
+```text
+WGSM/SAM evaluation/phase6_lvis_gt_metric_smoke/
+```
+
+생성 파일:
+
+```text
+000000000285_lvis_gt_metric_3variants.json
+lvis_gt_metric_5img_3variant.csv
+lvis_gt_metric_5img_3variant_by_variant.csv
+lvis_gt_metric_5img_3variant_details.json
+```
+
+---
+
+### Phase 6 Result — 285 Single-Image GT Smoke
+
+`000000000285.jpg`는 GT instance가 1개뿐이라 metric pipeline smoke test에 적합하다.
+
+| Variant | pred_after | max IoU | R@0.50 | R@0.75 | mean R@[.50:.95] |
+|---|---:|---:|---:|---:|---:|
+| `UniformOnly-128` | 9 | 0.9891 | 1.0 | 1.0 | 1.0 |
+| `Hybrid-M32-raw` | 12 | 0.9894 | 1.0 | 1.0 | 1.0 |
+| `Hybrid-M32-rank_percentile` | 10 | 0.9895 | 1.0 | 1.0 | 1.0 |
+
+해석:
+
+- 세 variant 모두 곰 GT를 거의 완벽하게 hit했다.
+- 따라서 285 단일 이미지는 metric 변별력이 없다.
+- 다만 LVIS decode, postprocess 후 pred mask, IoU 계산, recall 계산 경로가 정상 작동함을 확인했다.
+- 285에서의 qualitative 차이(`Hybrid-M32-raw`가 곰 얼굴/눈 주변에 더 의미 있게 point를 유지)는 여전히 의미 있지만, GT가 큰 곰 1개뿐이라 recall metric에서는 모두 saturation된다.
+
+---
+
+### Phase 6 Result — 5 Images × 3 Variants
+
+비교 variant:
+
+```text
+UniformOnly-128
+Hybrid-M32-raw
+Hybrid-M32-rank_percentile
+```
+
+평균 결과:
+
+| Variant | pred_after mean | R@0.50 | R@0.75 | mean R@[.50:.95] | duplicate before→after |
+|---|---:|---:|---:|---:|---:|
+| `UniformOnly-128` | 32.6 | 0.5775 | 0.5164 | 0.5108 | 1073.8 → 0 |
+| `Hybrid-M32-raw` | 39.2 | 0.5836 | 0.5614 | 0.5237 | 877.8 → 0 |
+| `Hybrid-M32-rank_percentile` | 37.0 | 0.5811 | 0.5589 | 0.5184 | 905.0 → 0 |
+
+초기 5-image LVIS smoke 기준으로는 `Hybrid-M32-raw`가 가장 좋은 평균 성능을 보였다.
+
+주요 관찰:
+
+1. `Hybrid-M32-raw`는 `UniformOnly-128`보다 postprocess 후 더 많은 mask를 유지했다.
+2. `Hybrid-M32-raw`는 평균 `R@0.75`와 `mean R@[.50:.95]`에서 가장 높았다.
+3. `Hybrid-M32-rank_percentile`은 `Hybrid-M32-raw`보다 약간 낮지만, `UniformOnly-128`보다는 평균적으로 높았다.
+4. 모든 variant에서 postprocess 후 `duplicate_iou_098_count_after = 0`이었다.
+5. 다만 이미지별 우위는 일관적이지 않았다.
+
+이미지별 mean recall:
+
+| Image | GT count | Uniform | Hybrid-M32-raw | Hybrid-M32-rank |
+|---:|---:|---:|---:|---:|
+| 139 | 18 | 0.3889 | 0.4000 | 0.3833 |
+| 285 | 1 | 1.0000 | 1.0000 | 1.0000 |
+| 632 | 80 | 0.1150 | 0.0938 | 0.0838 |
+| 724 | 4 | 0.3250 | 0.4000 | 0.4000 |
+| 776 | 4 | 0.7250 | 0.7250 | 0.7250 |
+
+해석:
+
+```text
+Hybrid-M32-raw는 평균적으로 UniformOnly보다 소폭 우수하지만,
+dense scene인 000000000632에서는 UniformOnly가 더 높은 recall을 보였다.
+```
+
+이는 WGSM-guided prompt가 salient/object-like region으로 prompt를 더 잘 유도하는 대신, GT instance가 이미지 전체에 넓고 조밀하게 분포한 장면에서는 uniform coverage가 더 유리할 수 있음을 시사한다.
+
+---
+
+### Failure/Boundary Case Analysis — 000000000632
+
+`000000000632.jpg`는 GT instance가 80개인 dense indoor scene이다.
+
+결과:
+
+| Variant | pred_after | R@0.50 | R@0.75 | mean R@[.50:.95] | below-0.5 GT count |
+|---|---:|---:|---:|---:|---:|
+| `UniformOnly-128` | 44 | 0.1375 | 0.1375 | 0.1150 | 69 |
+| `Hybrid-M32-raw` | 51 | 0.1125 | 0.1125 | 0.0938 | 71 |
+| `Hybrid-M32-rank_percentile` | 47 | 0.1000 | 0.1000 | 0.0838 | 72 |
+
+Overlay diagnosis 저장 위치:
+
+```text
+WGSM/SAM evaluation/phase6_lvis_gt_metric_smoke/phase6_632_overlay_diagnosis/
+```
+
+대표 이미지:
+
+```text
+000000000632_gt_and_3variant_postprocess_overlay.png
+```
+
+육안 분석 결과:
+
+- 632는 큰 객체 하나를 맞히는 문제가 아니라, 방 안의 많은 작은/중간 물체를 얼마나 넓게 건드리느냐의 문제다.
+- `UniformOnly-128`은 object-aware하지 않지만, 포인트가 넓게 흩어져 medium object를 더 많이 hit했다.
+- `Hybrid-M32-raw`는 postprocess 후 mask 수가 더 많았지만, GT instance 다양성 측면에서는 coverage가 더 낮았다.
+- `Hybrid-M32-rank_percentile`은 이 dense scene에서 가장 낮은 recall을 보였다.
+
+따라서 632는 `Hybrid-M32-raw`의 실패라기보다 다음 trade-off를 보여주는 boundary case로 해석한다.
+
+```text
+WGSM-guided prompts improve object-centric placement in some scenes,
+but can lose coverage on dense multi-instance scenes where uniform spatial coverage is valuable.
+```
+
+---
+
+### Size-Stratified Analysis — 000000000632
+
+632에서 Uniform이 이긴 이유를 확인하기 위해 LVIS GT area를 COCO 기준 size bucket으로 나누었다.
+
+Size bucket:
+
+```text
+small:  area < 32^2
+medium: 32^2 <= area < 96^2
+large:  area >= 96^2
+```
+
+GT 분포:
+
+| Size | GT count |
+|---|---:|
+| small | 68 |
+| medium | 10 |
+| large | 2 |
+
+결과:
+
+| Variant | small R50 | medium R50 | large R50 | small mR | medium mR | large mR |
+|---|---:|---:|---:|---:|---:|---:|
+| `UniformOnly-128` | 0.0 | 0.9 | 1.0 | 0.0 | 0.72 | 1.0 |
+| `Hybrid-M32-raw` | 0.0 | 0.7 | 1.0 | 0.0 | 0.55 | 1.0 |
+| `Hybrid-M32-rank_percentile` | 0.0 | 0.6 | 1.0 | 0.0 | 0.47 | 1.0 |
+
+중요한 결론:
+
+```text
+632에서 UniformOnly가 이긴 이유는 small-object recall 때문이 아니라 medium-object coverage 때문이다.
+```
+
+세 variant 모두 small object는 전혀 hit하지 못했다.
+
+```text
+small GT = 68
+small R50 = 0.0 for all variants
+```
+
+large object도 모두 잘 잡았다.
+
+```text
+large GT = 2
+large R50 = 1.0 for all variants
+```
+
+따라서 변별력은 medium object에서 발생했다.
+
+```text
+UniformOnly medium R50 = 0.9
+Hybrid-M32-raw medium R50 = 0.7
+Hybrid-M32-rank_percentile medium R50 = 0.6
+```
+
+이 결과는 다음을 의미한다.
+
+1. 현재 pipeline의 small-object recall은 매우 약하다.
+2. 632에서 Uniform의 우위는 medium object가 이미지 전역에 퍼져 있고, uniform coverage가 이를 더 잘 건드렸기 때문이다.
+3. Hybrid는 salient region에 더 집중되지만, dense indoor scene의 medium object 다양성은 일부 놓칠 수 있다.
+
+---
+
+## Phase 6.5 — `uniform_fraction` Ablation
+
+### Motivation
+
+이전에는 `uniform_fraction=0.5`, 즉 weighted branch와 uniform branch를 1:1로 섞는 설정을 기본으로 사용했다.
+
+하지만 632 분석에서 다음 trade-off가 드러났다.
+
+```text
+WGSM-guided weighted prompts can be more object-aware,
+but uniform prompts preserve spatial coverage in dense multi-instance scenes.
+```
+
+따라서 다음 질문을 실험으로 확인했다.
+
+```text
+Uniform과 Wavelet/WGSM 비율을 꼭 1:1로 해야 하는가?
+```
+
+---
+
+### Variants
+
+M과 stage quality는 고정하고, `uniform_fraction`만 바꾸었다.
+
+```text
+max_active_regions = 32
+stage_quality_normalization = raw
+total_budget = 128
+```
+
+비교 variant:
+
+| Variant | uniform_fraction | weighted budget | uniform budget |
+|---|---:|---:|---:|
+| `UniformOnly-128` | 1.00 | 0 | 128 |
+| `Hybrid-M32-raw-u0.25` | 0.25 | 96 | 32 |
+| `Hybrid-M32-raw-u0.50` | 0.50 | 64 | 64 |
+| `Hybrid-M32-raw-u0.75` | 0.75 | 32 | 96 |
+
+`Hybrid-M32-raw-u0.25`와 `Hybrid-M32-raw-u0.75`는 `evaluate_budget_controller_with_sam.py`의 `VARIANTS`에 추가했다.
+
+실행 결과 저장 위치:
+
+```text
+WGSM/SAM evaluation/phase6_uniform_fraction_ablation/m32_raw_u025_u075_5img/
+```
+
+LVIS metric 결과 저장 위치:
+
+```text
+WGSM/SAM evaluation/phase6_uniform_fraction_ablation/
+```
+
+생성 파일:
+
+```text
+lvis_gt_metric_5img_uniform_fraction_ablation.csv
+lvis_gt_metric_5img_uniform_fraction_ablation_by_variant.csv
+lvis_gt_metric_5img_uniform_fraction_ablation_details.json
+```
+
+---
+
+### SAM Run Diagnostics
+
+`u0.25`와 `u0.75` 모두 5개 이미지에서 `points_sent=128`, `masks_returned=128`, `status=ok`를 만족했다.
+
+다만 `u0.25`는 weighted budget이 96으로 커지면서 일부 이미지에서 backfill이 발생했다.
+
+| Image | `u0.25` weighted/uniform/backfill | `u0.75` weighted/uniform/backfill |
+|---:|---:|---:|
+| 139 | 96 / 32 / 0 | 32 / 96 / 0 |
+| 285 | 96 / 32 / 0 | 32 / 96 / 0 |
+| 632 | 93 / 32 / 3 | 32 / 96 / 0 |
+| 724 | 95 / 32 / 1 | 32 / 96 / 0 |
+| 776 | 96 / 32 / 0 | 32 / 96 / 0 |
+
+해석:
+
+```text
+uniform_fraction=0.25, 즉 weighted budget=96까지 늘리면 일부 이미지에서는 WGSM weighted branch가 예산을 완전히 채우지 못한다.
+```
+
+이는 weighted branch를 과도하게 키울 경우 후보/dedup/quota 구조상 안정성이 낮아질 수 있음을 보여준다.
+
+---
+
+### LVIS Metric Result — 5 Images
+
+평균 결과:
+
+| Variant | pred_after mean | R@0.50 | R@0.75 | mean R@[.50:.95] | duplicate before |
+|---|---:|---:|---:|---:|---:|
+| `UniformOnly-128` | 32.6 | 0.5775 | 0.5164 | 0.5108 | 1073.8 |
+| `Hybrid-M32-raw-u0.25` | 36.0 | 0.5861 | 0.5639 | 0.5065 | 1069.4 |
+| `Hybrid-M32-raw-u0.50` | 39.2 | 0.5836 | 0.5614 | 0.5237 | 877.8 |
+| `Hybrid-M32-raw-u0.75` | 39.4 | 0.5861 | 0.5639 | 0.5221 | 986.6 |
+
+이미지별 mean recall:
+
+| Image | GT count | Uniform | u0.25 | u0.50 | u0.75 |
+|---:|---:|---:|---:|---:|---:|
+| 139 | 18 | 0.3889 | 0.4000 | 0.4000 | 0.4056 |
+| 285 | 1 | 1.0000 | 1.0000 | 1.0000 | 1.0000 |
+| 632 | 80 | 0.1150 | 0.1075 | 0.0938 | 0.1050 |
+| 724 | 4 | 0.3250 | 0.3000 | 0.4000 | 0.3750 |
+| 776 | 4 | 0.7250 | 0.7250 | 0.7250 | 0.7250 |
+
+---
+
+### Interpretation
+
+현재 5-image LVIS smoke 기준에서는 `uniform_fraction=0.50`이 가장 안정적인 균형점으로 보인다.
+
+`u0.50`의 장점:
+
+1. `mean R@[.50:.95]`가 가장 높다.
+2. duplicate before count가 가장 낮다.
+3. postprocess 후 mask 수가 높다.
+4. weighted branch와 uniform branch 사이의 coverage/objectness trade-off가 가장 안정적이다.
+
+`u0.25`의 특징:
+
+- R@0.50/R@0.75는 최고 또는 공동 최고다.
+- 하지만 `mean R@[.50:.95]`는 hybrid 중 가장 낮다.
+- weighted budget이 96으로 커지면서 632/724에서 backfill이 발생했다.
+- 낮은 IoU threshold hit는 늘 수 있지만, 높은 IoU까지 평균 내면 품질이 떨어지는 경향이 있다.
+
+`u0.75`의 특징:
+
+- R@0.50/R@0.75는 최고 또는 공동 최고다.
+- `mean R@[.50:.95]`도 `u0.50`과 거의 비슷하다.
+- 하지만 duplicate before count가 `u0.50`보다 높다.
+- uniform coverage를 늘리면 dense scene에는 도움이 될 수 있지만, UniformOnly의 중복/배경 mask 경향이 일부 다시 증가한다.
+
+`UniformOnly-128`의 위치:
+
+- 632 dense scene에서는 여전히 강하다.
+- 그러나 평균적으로는 `Hybrid-M32-raw-u0.50`보다 낮다.
+- 따라서 현재 smoke 기준에서는 "그냥 UniformOnly가 제일 낫다"는 결론은 아니다.
+
+---
+
+### Decision
+
+현재 대표 hybrid variant는 계속 `Hybrid-M32-raw-u0.50`으로 유지한다.
+
+```text
+Hybrid-M32-raw-u0.50 is the current main candidate.
+```
+
+이유:
+
+1. 5-image LVIS smoke에서 가장 높은 `mean R@[.50:.95]`를 보였다.
+2. duplicate before count가 가장 낮았다.
+3. weighted/uniform 예산이 모두 안정적으로 채워졌다.
+4. `u0.25`처럼 weighted shortfall/backfill이 발생하지 않았다.
+5. `u0.75`와 성능은 비슷하지만 더 적은 duplicate를 보였다.
+
+따라서 예전 질문:
+
+```text
+Uniform과 Wavelet/WGSM 비율을 꼭 1:1로 해야 하는가?
+```
+
+에 대한 현재 답은 다음과 같다.
+
+```text
+아직 최종 결론은 아니지만, 5-image LVIS smoke에서는 1:1이 꽤 합리적인 sweet spot으로 보인다.
+```
+
+---
+
+### Remaining Questions
+
+아직 결론 내릴 수 없는 부분:
+
+1. 5개 이미지는 너무 작다. 50장 이상에서 재확인이 필요하다.
+2. small-object recall은 모든 variant에서 매우 낮다.
+3. 632 같은 dense indoor scene에서 Uniform coverage가 강한 조건을 더 분석해야 한다.
+4. `u0.75`가 더 큰 subset에서 `u0.50`을 이길 가능성은 아직 남아 있다.
+5. postprocess duplicate threshold가 small/medium object recall에 미치는 영향은 별도 ablation이 필요하다.
+
+---
+
+### Next Step
+
+다음 실험은 50-image LVIS subset으로 확장하는 것이다.
+
+추천 비교군:
+
+```text
+UniformOnly-128
+Hybrid-M32-raw-u0.50
+Hybrid-M32-raw-u0.75
+Hybrid-M32-rank_percentile
+```
+
+`Hybrid-M32-raw-u0.25`는 현재 smoke 기준으로는 주요 후보에서 제외하고, weighted-heavy diagnostic variant로만 유지한다.

@@ -1,0 +1,4 @@
+image,variant,status,error,final_query_count,points_sent,masks_returned,mask_shape,image_h,image_w,in_bounds_count,out_of_bounds_count,empty_mask_count,too_large_mask_count,too_small_mask_count,duplicate_iou_098_count,weighted_count,uniform_count,backfill_count,H1,H2,H3,jit_seed,jit_copy,pipeline_sec,allocate_sec,sam_sec
+000000000139.jpg,WeightedOnly-128-raw,ok,,128,128,128,"(128, 426, 640)",426,640,128,0,0,0,0,20,125,0,3,12,20,96,98,30,0.6713812351226807,0.012256860733032227,1.0090668201446533
+000000000139.jpg,Hybrid-MNone-raw,ok,,128,128,128,"(128, 426, 640)",426,640,128,0,0,0,0,57,63,64,1,12,5,46,42,21,0.6713812351226807,0.026874303817749023,0.18151092529296875
+000000000139.jpg,Hybrid-M32-raw,ok,,128,128,128,"(128, 426, 640)",426,640,128,0,0,0,0,51,64,64,0,11,11,42,36,28,0.6713812351226807,0.025938749313354492,0.18098163604736328
