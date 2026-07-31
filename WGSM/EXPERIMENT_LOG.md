@@ -3414,3 +3414,462 @@ Coverage baseline/candidate:
 
 다음 단계에서는 SAM automatic mask generator 또는 SAM-OED/Seher proposal baseline과의 비교로 넘어갈 수 있다.
 다만 DenseGrid가 이미 상당히 강한 baseline으로 확인되었으므로, 다음부터는 단순히 WGSM 내부 variant끼리만 비교해서는 안 된다.
+
+---
+
+## Phase 12C — Seher-Style Proposal Export Adapter
+
+### Purpose
+
+이 단계는 open-ended/object-proposal 평가로 넘어가기 위한 bridge를 만들기 위해 수행했다.
+
+지금까지의 WGSM/SAM 결과는 다음 형태로 저장되어 있었다.
+
+```text
+<run-dir>/<variant>/<image_stem>/masks.npz
+<run-dir>/<variant>/<image_stem>/smoke_report.json
+```
+
+하지만 Seher/SAM-OED 계열 코드는 COCO-style proposal JSON을 중심으로 proposal filtering/evaluation/VLM labeling을 진행한다.
+따라서 이 단계의 목적은 SAM을 다시 실행하지 않고, 이미 저장된 WGSM/SAM 결과를 Seher-style proposal JSON으로 변환하는 것이다.
+
+확인하고자 한 것:
+
+1. Phase 10/12의 saved masks를 재사용해 proposal JSON을 만들 수 있는가?
+2. postprocess 후 살아남은 mask proposal을 bbox proposal로 변환할 수 있는가?
+3. `smoke_report.json`의 `final_queries` provenance를 proposal annotation에 유지할 수 있는가?
+4. 이후 Seher/filter/eval/VLM labeling 단계와 연결 가능한 format을 만들 수 있는가?
+
+---
+
+### Implementation
+
+추가 파일:
+
+```text
+WGSM/export_wgsm_sam_proposals_to_seher.py
+```
+
+이 script는 다음을 수행한다.
+
+```text
+1. run-dir에서 masks.npz + smoke_report.json 수집
+2. Postprocessor(PostprocessConfig()) 재적용
+3. kept mask마다 bbox_xywh 추출
+4. score/fill_ratio/rel_area 계산
+5. kept_indices를 사용해 original query provenance 복원
+6. category_id=1/object인 class-agnostic COCO-like proposal JSON 저장
+```
+
+추가 metadata:
+
+```text
+variant
+run_dir
+proposal_index
+original_mask_index
+query_index
+query_x / query_y
+source
+source_stage
+region_id
+query_quality
+query_metadata
+```
+
+중요한 점:
+
+```text
+This is still class-agnostic object proposal generation.
+No class label or open-vocabulary classification is predicted at this stage.
+```
+
+---
+
+### Sanity Check
+
+빠른 sanity check로 `DenseGrid-128`의 2개 case만 export했다.
+
+실행:
+
+```bash
+python3 export_wgsm_sam_proposals_to_seher.py \
+  --run-dir "SAM evaluation/phase12_densegrid_baseline/run_100img_densegrid128_v1" \
+  --variants DenseGrid-128 \
+  --max-cases 2 \
+  --output-dir "SAM evaluation/phase12_seher_proposal_export" \
+  --output-name "densegrid128_test_proposals.json"
+```
+
+결과:
+
+```text
+images = 2
+annotations = 70
+cases = 2
+```
+
+저장:
+
+```text
+WGSM/SAM evaluation/phase12_seher_proposal_export/densegrid128_test_proposals.json
+WGSM/SAM evaluation/phase12_seher_proposal_export/densegrid128_test_proposals.summary.json
+```
+
+Sanity check는 통과했다.
+다만 전체 100-image × multi-variant export는 postprocess를 다시 적용하므로 시간이 걸릴 수 있다.
+따라서 필요한 variant만 골라서 export하는 것을 권장한다.
+
+---
+
+### Recommended Full Export
+
+현재 core comparison set 중 object-proposal 단계로 넘길 최소 variant:
+
+```text
+DenseGrid-128
+Hybrid-M32-rank_percentile
+Hybrid-M32-raw-u0.75
+Hybrid-M32-rank_percentile-u0.75
+```
+
+각 variant가 서로 다른 run directory에 있으므로 `--run-dir`를 여러 번 넘긴다.
+
+```bash
+python3 export_wgsm_sam_proposals_to_seher.py \
+  --run-dir "SAM evaluation/phase10_lvis_100img/run_100img_4variant_v1" \
+  --run-dir "SAM evaluation/phase12_rank_u075_ablation/run_100img_rank_percentile_u075_v1" \
+  --run-dir "SAM evaluation/phase12_densegrid_baseline/run_100img_densegrid128_v1" \
+  --variants DenseGrid-128,Hybrid-M32-rank_percentile,Hybrid-M32-raw-u0.75,Hybrid-M32-rank_percentile-u0.75 \
+  --output-dir "SAM evaluation/phase12_seher_proposal_export" \
+  --output-name "wgsm_sam_100img_core4_proposals_seher_style.json"
+```
+
+이 export 결과는 Seher/SAM-OED proposal filtering 또는 VLM labeling으로 넘기는 첫 입력으로 사용할 수 있다.
+
+---
+
+## Phase 12D — Seher Filter Compatibility Check
+
+### Purpose
+
+이 단계는 Phase 12C에서 export한 WGSM/SAM proposal JSON이 실제 Seher/SAM-OED utility와 호환되는지 확인하기 위해 수행했다.
+
+확인하고자 한 것:
+
+1. `filter_proposals.py`가 WGSM-export JSON을 바로 읽을 수 있는가?
+2. 필수 field인 `bbox`, `score`, `image_id`, `images.file_name`이 Seher 코드와 호환되는가?
+3. confidence threshold filtering 이후에도 모든 이미지에 proposal이 남는가?
+4. 특정 variant만 과도하게 제거되는 score-distribution 문제가 있는가?
+
+---
+
+### Input
+
+Exported proposal JSON:
+
+```text
+WGSM/SAM evaluation/phase12_seher_proposal_export/wgsm_sam_100img_core4_proposals_seher_style.json
+```
+
+Export summary:
+
+```text
+images = 100
+cases = 400
+annotations = 14310
+```
+
+Variant별 raw proposal count:
+
+| variant | proposals |
+|---|---:|
+| DenseGrid-128 | 3234 |
+| Hybrid-M32-rank_percentile | 3682 |
+| Hybrid-M32-rank_percentile-u0.75 | 3699 |
+| Hybrid-M32-raw-u0.75 | 3695 |
+
+---
+
+### Seher Filter Command
+
+Seher script:
+
+```text
+Seher_code/SAM_OED-main/filter_proposals.py
+```
+
+실행:
+
+```bash
+python3 filter_proposals.py \
+  --input "WGSM/SAM evaluation/phase12_seher_proposal_export/wgsm_sam_100img_core4_proposals_seher_style.json" \
+  --img-dir "data/val2017" \
+  --conf 0.90 \
+  --output-root "WGSM/SAM evaluation/phase12_seher_proposal_export/seher_filter_conf090"
+```
+
+결과:
+
+```text
+Annotations : 14310 → 4111 kept
+Images with hits : 100 / 100
+```
+
+저장:
+
+```text
+WGSM/SAM evaluation/phase12_seher_proposal_export/seher_filter_conf090/filtered_20260731_conf090.json
+WGSM/SAM evaluation/phase12_seher_proposal_export/seher_filter_conf090/vis_20260731_conf090/
+```
+
+---
+
+### Filtered Proposal Count by Variant
+
+| variant | before conf filter | after conf >= 0.90 |
+|---|---:|---:|
+| DenseGrid-128 | 3234 | 972 |
+| Hybrid-M32-rank_percentile | 3682 | 1020 |
+| Hybrid-M32-rank_percentile-u0.75 | 3699 | 1060 |
+| Hybrid-M32-raw-u0.75 | 3695 | 1059 |
+
+해석:
+
+- Seher `filter_proposals.py`는 WGSM-export JSON을 수정 없이 읽고 처리했다.
+- confidence filtering 후에도 100개 이미지 모두 proposal을 유지했다.
+- variant별 proposal count도 크게 한쪽으로 붕괴하지 않았다.
+- `rank_percentile-u0.75`와 `raw-u0.75`가 conf≥0.90 proposal을 가장 많이 유지했다.
+
+---
+
+### Phase 12D Decision
+
+Seher compatibility check는 통과했다.
+
+```text
+WGSM/SAM saved masks
+→ Seher-style proposal JSON export
+→ Seher confidence filtering/visualization
+```
+
+위 연결은 정상 작동한다.
+
+따라서 다음 단계는 VLM/open-vocabulary labeling으로 바로 넘어가기보다, 먼저 proposal JSON 기준의 detection-style metric을 계산하는 것이다.
+
+다음 metric:
+
+```text
+AR@K / Recall@K using score-sorted proposals
+K ∈ {10, 25, 50, 100}
+```
+
+이유:
+
+지금까지의 LVIS metric은 postprocess 후 남은 proposal 전체를 사용했다.
+하지만 object proposal/detection pipeline에서는 score 상위 K개 proposal의 품질이 중요하다.
+따라서 다음 단계에서는 proposal JSON을 기준으로 “좋은 proposal이 score 상위권에 올라오는가?”를 확인해야 한다.
+
+---
+
+## Phase 12E — Seher-Style BBox Proposal Recall@K
+
+### Purpose
+
+이 단계는 Phase 12C/12D에서 만든 Seher-style proposal JSON을 실제 object-proposal 평가 관점으로 해석하기 위해 수행했다.
+
+이전 LVIS metric은 postprocess 후 남은 proposal 전체를 모두 사용했다.
+하지만 detection/object-proposal pipeline에서는 score 상위 K개 proposal의 품질이 중요하다.
+
+따라서 이 실험은 다음 질문을 확인하기 위해 설계했다.
+
+1. 좋은 proposal이 score 상위권에 올라오는가?
+2. DenseGrid와 WGSM 계열의 차이가 top-K 제한에서도 유지되는가?
+3. K가 작을 때와 클 때 winner가 달라지는가?
+4. small/medium/large size별로 top-K proposal quality의 winner가 다른가?
+
+---
+
+### Implementation
+
+추가 파일:
+
+```text
+WGSM/evaluate_seher_proposal_recall_at_k.py
+```
+
+평가 방식:
+
+```text
+input: Seher-style proposal JSON
+GT: LVIS bbox
+metric: class-agnostic bbox proposal recall
+proposal ranking: score descending
+K: 10, 25, 50, 100
+IoU thresholds: 0.50:0.95
+```
+
+주의:
+
+```text
+This is bbox proposal recall, not mask-IoU recall.
+```
+
+Seher-style export JSON은 segmentation mask를 포함하지 않고 bbox proposal을 중심으로 downstream tooling과 연결되므로, 이 단계에서는 detection-style bbox IoU를 사용했다.
+따라서 Phase 7–12B의 mask-IoU LVIS metric과 직접 같은 수치로 비교하면 안 되고, proposal ranking quality를 보는 보완 지표로 해석해야 한다.
+
+실행:
+
+```bash
+python3 evaluate_seher_proposal_recall_at_k.py \
+  --proposals "SAM evaluation/phase12_seher_proposal_export/wgsm_sam_100img_core4_proposals_seher_style.json" \
+  --output-dir "SAM evaluation/phase12_seher_proposal_export/proposal_recall_at_k_core4"
+```
+
+출력:
+
+```text
+WGSM/SAM evaluation/phase12_seher_proposal_export/proposal_recall_at_k_core4/proposal_recall_by_case_k.csv
+WGSM/SAM evaluation/phase12_seher_proposal_export/proposal_recall_at_k_core4/proposal_recall_by_variant_k.csv
+WGSM/SAM evaluation/phase12_seher_proposal_export/proposal_recall_at_k_core4/proposal_recall_by_case_k_size.csv
+WGSM/SAM evaluation/phase12_seher_proposal_export/proposal_recall_at_k_core4/proposal_recall_by_variant_k_size.csv
+WGSM/SAM evaluation/phase12_seher_proposal_export/proposal_recall_at_k_core4/proposal_recall_details.json
+```
+
+Evaluated:
+
+```text
+images = 96
+variants = DenseGrid-128, Hybrid-M32-rank_percentile,
+           Hybrid-M32-rank_percentile-u0.75, Hybrid-M32-raw-u0.75
+```
+
+---
+
+### Overall Recall@K / AR@K
+
+#### K = 10
+
+| variant | R50 macro | R75 macro | AR macro | R50 micro | AR micro |
+|---|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 0.3533 | 0.2663 | 0.2742 | 0.1770 | 0.1346 |
+| Hybrid-M32-rank_percentile | 0.3311 | 0.2507 | 0.2631 | 0.1770 | 0.1333 |
+| Hybrid-M32-rank_percentile-u0.75 | 0.3427 | 0.2612 | 0.2699 | 0.1702 | 0.1291 |
+| Hybrid-M32-raw-u0.75 | 0.3408 | 0.2596 | 0.2677 | 0.1685 | 0.1268 |
+
+K=10에서는 DenseGrid가 가장 강하다.
+이는 SAM score 상위 극소수 proposal만 보면, 단순 dense grid가 매우 경쟁력 있음을 의미한다.
+
+---
+
+#### K = 25
+
+| variant | R50 macro | R75 macro | AR macro | R50 micro | AR micro |
+|---|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 0.5030 | 0.3921 | 0.3849 | 0.3013 | 0.2272 |
+| Hybrid-M32-rank_percentile | 0.5009 | 0.4001 | 0.3996 | 0.3004 | 0.2238 |
+| Hybrid-M32-rank_percentile-u0.75 | 0.4993 | 0.3847 | 0.3861 | 0.2860 | 0.2129 |
+| Hybrid-M32-raw-u0.75 | 0.5002 | 0.3816 | 0.3842 | 0.2936 | 0.2176 |
+
+K=25에서는 혼전이다.
+DenseGrid는 R50와 micro AR에서 강하고, `Hybrid-M32-rank_percentile`은 macro R75/AR에서 가장 좋다.
+
+---
+
+#### K = 50
+
+| variant | R50 macro | R75 macro | AR macro | R50 micro | AR micro |
+|---|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 0.5416 | 0.4150 | 0.4106 | 0.3668 | 0.2649 |
+| Hybrid-M32-rank_percentile | 0.5539 | 0.4365 | 0.4304 | 0.3728 | 0.2668 |
+| Hybrid-M32-rank_percentile-u0.75 | 0.5872 | 0.4548 | 0.4484 | 0.3762 | 0.2691 |
+| Hybrid-M32-raw-u0.75 | 0.5878 | 0.4549 | 0.4473 | 0.3762 | 0.2684 |
+
+K=50부터 WGSM-u0.75 계열이 DenseGrid를 명확히 앞선다.
+macro AR best는 `Hybrid-M32-rank_percentile-u0.75`다.
+
+---
+
+#### K = 100
+
+| variant | R50 macro | R75 macro | AR macro | R50 micro | R75 micro | AR micro |
+|---|---:|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 0.5449 | 0.4158 | 0.4124 | 0.3719 | 0.2715 | 0.2679 |
+| Hybrid-M32-rank_percentile | 0.5592 | 0.4398 | 0.4336 | 0.3864 | 0.2800 | 0.2729 |
+| Hybrid-M32-rank_percentile-u0.75 | 0.5927 | 0.4610 | 0.4536 | 0.3855 | 0.2834 | 0.2766 |
+| Hybrid-M32-raw-u0.75 | 0.5915 | 0.4595 | 0.4509 | 0.3847 | 0.2826 | 0.2757 |
+
+K=100에서는 `Hybrid-M32-rank_percentile-u0.75`가 macro R50/R75/AR와 micro AR에서 가장 좋다.
+
+---
+
+### Size-Stratified AR@K Highlights
+
+AR macro 기준 winner:
+
+| K | small winner | medium winner | large winner |
+|---:|---|---|---|
+| 25 | Hybrid-M32-rank_percentile | DenseGrid-128 | Hybrid-M32-rank_percentile |
+| 50 | Hybrid-M32-rank_percentile-u0.75 | DenseGrid-128 | Hybrid-M32-rank_percentile |
+| 100 | Hybrid-M32-rank_percentile-u0.75 | DenseGrid-128 | Hybrid-M32-rank_percentile |
+
+핵심:
+
+```text
+small:  K가 커지면 rank-u0.75가 best
+medium: DenseGrid가 일관되게 best
+large:  rank_percentile이 일관되게 best
+```
+
+이는 Phase 12B의 size-stratified mask-IoU 결과와도 방향이 잘 맞는다.
+DenseGrid는 medium object에서 매우 강하고, WGSM rank 계열은 large/high-IoU regime에서 강하다.
+u0.75 결합 variant는 small과 overall AR@K에서 좋은 balanced candidate가 된다.
+
+---
+
+### Phase 12E Interpretation
+
+Phase 12E는 object-proposal 관점에서 중요한 결론을 준다.
+
+```text
+Top-10 proposals:
+  DenseGrid is strongest.
+
+Top-50 / Top-100 proposals:
+  WGSM-u0.75 variants become stronger than DenseGrid.
+```
+
+즉 score 최상위 극소수만 볼 때는 dense grid proposal의 SAM score ranking이 매우 경쟁력 있다.
+하지만 proposal budget을 50개 이상으로 보면 WGSM 계열, 특히 `Hybrid-M32-rank_percentile-u0.75`가 더 좋은 class-agnostic proposal set을 만든다.
+
+현재 가장 정확한 object-proposal 해석:
+
+```text
+DenseGrid is a strong top-ranked and medium-object baseline,
+but WGSM rank/u0.75 variants provide better broader proposal recall,
+especially at K=50/100 and for large or small-balanced regimes.
+```
+
+---
+
+### Phase 12E Decision
+
+Seher-style proposal export 이후의 core candidate는 다음과 같이 유지한다.
+
+```text
+Balanced proposal candidate:
+  Hybrid-M32-rank_percentile-u0.75
+
+Large/high-IoU proposal candidate:
+  Hybrid-M32-rank_percentile
+
+Dense/medium baseline:
+  DenseGrid-128
+```
+
+다음 단계에서는 두 방향이 가능하다.
+
+1. Seher/SAM-OED VLM labeling pipeline에 proposal JSON을 연결한다.
+2. 먼저 score calibration 또는 top-K ranking 개선을 시도한다.
+
+Phase 12E 결과만 보면, 특히 K=10에서 DenseGrid가 강하므로 WGSM proposal의 score ranking/calibration은 향후 개선 대상이다.
