@@ -1306,7 +1306,7 @@ raw losses to Uniform: 1490, 5060, 1268, 785
 
 ### Purpose
 
-Phase 7에서 `Hybrid-M32-rank_percentile`이 50-image LVIS smoke test의 best variant로 올라왔다.
+Phase 7에서 `Hybrid-M32-rank_percentile`이 50-image LVIS evaluation의 best variant로 올라왔다.
 
 하지만 이전 Budget Controller 분석에서 `rank_percentile`에는 다음과 같은 우려가 있었다.
 
@@ -1316,7 +1316,9 @@ H2 sparse-stage bonus
 
 즉 후보 수가 적은 stage가 rank normalization에서 과도하게 보호받아, 실제로 좋은 후보라서가 아니라 stage-local rank 구조 때문에 선택될 수 있다는 문제다.
 
-따라서 Phase 8의 목적은 다음 질문에 답하는 것이다.
+따라서 Phase 8은 단순 smoke-test 원인 분석이 아니라, 50-image LVIS evaluation에서 관찰된 rank_percentile 우위가 어떤 query provenance에서 발생했는지 검증하기 위한 분석이다.
+
+Phase 8의 목적은 다음 질문에 답하는 것이다.
 
 ```text
 rank_percentile이 raw보다 더 많이 맞힌 GT는 어떤 source/source_stage에서 온 query 때문인가?
@@ -2234,3 +2236,221 @@ Overlay 시각화는 Phase 8의 수치적 provenance 분석을 다음과 같이 
 rank_percentile의 이득은 실제 객체 위치에 놓인 weighted H1/H2/H3 query에서 나오지만,
 dense multi-instance scene에서는 raw/H3/coverage 쪽이 더 유리할 수 있다.
 ```
+
+---
+
+## Phase 9 — Size-Stratified LVIS Recall Analysis
+
+### Purpose
+
+Phase 7에서는 50-image LVIS evaluation 기준으로 `Hybrid-M32-rank_percentile`이 전체 평균에서 가장 좋은 empirical candidate로 올라왔다.
+Phase 8에서는 그 우위가 단순한 uniform branch의 우연한 hit가 아니라, weighted H1/H2/H3 query provenance와 실제로 연결되어 있음을 확인했다.
+
+하지만 Phase 8에서 동시에 중요한 caveat도 드러났다.
+
+```text
+LVIS has highly uneven per-image GT counts.
+Dense multi-instance images can dominate GT-pooled micro averages.
+```
+
+특히 `000000002157`은 GT가 162개나 있어서, 전체 GT-pooled 결과를 강하게 흔들 수 있었다.
+따라서 Phase 9의 목적은 Phase 7의 50-image 결과를 object size별로 다시 분해하여, rank_percentile의 이득과 한계가 small/medium/large 중 어디서 발생하는지 확인하는 것이다.
+
+핵심 질문:
+
+1. `rank_percentile`의 이득은 small object에서 주로 발생하는가?
+2. dense scene에서 raw/H3가 유리했던 현상은 small GT가 많아서 생기는가?
+3. `Hybrid-M32-raw-u0.75`의 R50 이득은 특정 size bucket에서만 나타나는가?
+4. large object에서는 모든 variant가 비슷한가, 아니면 rank_percentile이 여전히 우세한가?
+
+---
+
+### Experimental Setup
+
+분석 script:
+
+```text
+WGSM/evaluate_lvis_size_stratified_for_run.py
+```
+
+입력 run:
+
+```text
+WGSM/SAM evaluation/phase7_lvis_50img/run_50img_4variant_v1/
+```
+
+실행:
+
+```bash
+python3 evaluate_lvis_size_stratified_for_run.py \
+  --run-dir "SAM evaluation/phase7_lvis_50img/run_50img_4variant_v1"
+```
+
+출력:
+
+```text
+WGSM/SAM evaluation/phase7_lvis_50img/run_50img_4variant_v1/lvis_metrics/lvis_gt_metric_by_case_size.csv
+WGSM/SAM evaluation/phase7_lvis_50img/run_50img_4variant_v1/lvis_metrics/lvis_gt_metric_by_variant_size.csv
+WGSM/SAM evaluation/phase7_lvis_50img/run_50img_4variant_v1/lvis_metrics/lvis_gt_metric_size_details.json
+WGSM/SAM evaluation/phase7_lvis_50img/run_50img_4variant_v1/lvis_metrics/lvis_gt_metric_size_skipped.json
+```
+
+Size bucket은 decoded LVIS GT mask area 기준으로 나눴다.
+
+```text
+small:  area < 32^2
+medium: 32^2 <= area < 96^2
+large:  area >= 96^2
+```
+
+Postprocess는 저장된 raw SAM masks/scores에 대해 다시 적용했다.
+즉 Phase 9는 Phase 7의 `masks.npz`를 재사용하지만, metric 계산 시점의 `Postprocessor(PostprocessConfig())`를 일관되게 통과시킨다.
+
+---
+
+### Results — Variant × Size Summary
+
+#### Small GT
+
+| variant | GT sum | R50 macro | R75 macro | mR macro | R50 micro | R75 micro | mR micro |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid-M32-rank_percentile | 464 | 0.2472 | 0.1872 | 0.1597 | 0.1099 | 0.0711 | 0.0657 |
+| Hybrid-M32-raw | 464 | 0.2197 | 0.1604 | 0.1403 | 0.1142 | 0.0754 | 0.0694 |
+| Hybrid-M32-raw-u0.75 | 464 | 0.2800 | 0.1464 | 0.1551 | 0.1121 | 0.0625 | 0.0634 |
+| UniformOnly-128 | 464 | 0.2046 | 0.1101 | 0.1143 | 0.0905 | 0.0496 | 0.0509 |
+
+Small object 결과는 가장 복잡하다.
+
+Macro 기준에서는:
+
+```text
+R50 macro best: Hybrid-M32-raw-u0.75
+R75/mR macro best: Hybrid-M32-rank_percentile
+```
+
+반면 micro 기준에서는:
+
+```text
+R50/R75/mR micro best: Hybrid-M32-raw
+```
+
+이는 Phase 8에서 발견한 LVIS aggregation caveat와 일치한다.
+small GT가 특정 dense image에 매우 많이 몰려 있기 때문에, micro 평균은 dense-small-heavy image의 영향을 강하게 받는다.
+
+Small GT가 많은 대표 이미지:
+
+```text
+000000002157 small GT = 139
+000000000632 small GT = 68
+000000001000 small GT = 47
+000000002299 small GT = 41
+```
+
+따라서 small micro 성능은 일반적인 small-object robustness라기보다, dense-small-instance scene에서 얼마나 버티는지에 가깝다.
+
+---
+
+#### Medium GT
+
+| variant | GT sum | R50 macro | R75 macro | mR macro | R50 micro | R75 micro | mR micro |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid-M32-rank_percentile | 163 | 0.6554 | 0.5662 | 0.4997 | 0.6319 | 0.4785 | 0.4393 |
+| Hybrid-M32-raw | 163 | 0.6344 | 0.5311 | 0.4714 | 0.6258 | 0.4785 | 0.4374 |
+| Hybrid-M32-raw-u0.75 | 163 | 0.6533 | 0.5313 | 0.4714 | 0.6503 | 0.4724 | 0.4350 |
+| UniformOnly-128 | 163 | 0.6530 | 0.5239 | 0.4739 | 0.6687 | 0.4724 | 0.4528 |
+
+Medium object에서는 `Hybrid-M32-rank_percentile`이 macro 기준으로 가장 안정적이다.
+
+```text
+R50 macro best: Hybrid-M32-rank_percentile
+R75 macro best: Hybrid-M32-rank_percentile
+mR macro best:  Hybrid-M32-rank_percentile
+```
+
+다만 micro 기준에서는 `UniformOnly-128`이 R50과 mR에서 높게 나온다.
+이는 uniform query가 medium-sized 객체에 대해 넓은 coverage를 제공하는 효과로 해석할 수 있다.
+하지만 R75 micro에서는 rank와 raw가 uniform보다 높거나 비슷하므로, high-IoU 관점에서는 rank_percentile의 장점이 유지된다.
+
+---
+
+#### Large GT
+
+| variant | GT sum | R50 macro | R75 macro | mR macro | R50 micro | R75 micro | mR micro |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid-M32-rank_percentile | 66 | 0.9208 | 0.8521 | 0.7865 | 0.9091 | 0.8333 | 0.7712 |
+| Hybrid-M32-raw | 66 | 0.9208 | 0.8458 | 0.7837 | 0.9091 | 0.8182 | 0.7621 |
+| Hybrid-M32-raw-u0.75 | 66 | 0.9130 | 0.8432 | 0.7707 | 0.8939 | 0.8030 | 0.7424 |
+| UniformOnly-128 | 66 | 0.8661 | 0.7807 | 0.7508 | 0.8636 | 0.7576 | 0.7273 |
+
+Large object에서는 `Hybrid-M32-rank_percentile`이 가장 깔끔하게 우세하다.
+
+```text
+R50/R75/mR macro best: Hybrid-M32-rank_percentile
+R50/R75/mR micro best: Hybrid-M32-rank_percentile
+```
+
+이는 중요한 positive signal이다.
+`rank_percentile`이 small object를 챙기는 대신 large object를 희생하는 방식은 아니라는 뜻이다.
+오히려 medium/large에서는 전체적으로 가장 안정적인 후보로 보인다.
+
+---
+
+### Interpretation
+
+Phase 9는 Phase 7/8 결론을 더 정교하게 만든다.
+
+기존 Phase 7 결론:
+
+```text
+Hybrid-M32-rank_percentile is the main empirical candidate.
+```
+
+Phase 8 이후 결론:
+
+```text
+rank_percentile's gains are linked to actual weighted H1/H2/H3 query provenance,
+but dense scenes can still favor raw/H3/coverage-preserving behavior.
+```
+
+Phase 9 이후 refined conclusion:
+
+```text
+Hybrid-M32-rank_percentile remains the strongest high-IoU and medium/large-scale candidate.
+However, small-object performance is aggregation-sensitive:
+macro favors rank/u0.75, while micro can favor raw due to dense LVIS images.
+```
+
+따라서 rank_percentile을 대표 variant로 유지하는 것은 타당하다.
+다만 small object에 대해 “무조건 좋다”고 주장하면 안 된다.
+
+더 정확한 표현은 다음과 같다.
+
+```text
+rank_percentile improves high-quality recall on many object scales, especially medium/large,
+but dense small-instance scenes remain a limitation.
+```
+
+---
+
+### Phase 9 Decision
+
+현재 main empirical candidate는 유지한다.
+
+```text
+Main candidate: Hybrid-M32-rank_percentile
+Main baseline:  UniformOnly-128
+Diagnostic baseline: Hybrid-M32-raw
+Coverage-heavy comparison: Hybrid-M32-raw-u0.75
+```
+
+다음 scale-up 또는 논문식 표에서는 다음을 반드시 함께 보고해야 한다.
+
+1. 전체 macro average
+2. 전체 micro average
+3. size-stratified macro/micro
+4. dense-scene subset 또는 high-GT-count subset 분석
+5. 대표 overlay/provenance examples
+
+Phase 9는 `Hybrid-M32-rank_percentile`을 폐기할 이유를 만들지는 않았다.
+오히려 이 variant의 장점이 medium/large와 high-IoU 쪽에서 안정적이라는 점을 확인했다.
+하지만 small dense-instance regime은 명확한 limitation으로 남는다.
