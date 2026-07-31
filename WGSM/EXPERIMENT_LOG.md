@@ -4241,6 +4241,206 @@ Uniform = 0.7752
 
 ---
 
+### Dense-Small Subset on 400-Image Run
+
+Phase 14에서 size-stratified 결과가 나온 뒤, 추가로 dense-small-heavy image만 따로 잘라 분석했다.
+
+이 실험의 목적은 다음 질문을 확인하는 것이다.
+
+```text
+Question:
+  small GT가 많이 몰린 crowded/dense scene에서도
+  WGSM-u0.75 계열의 우위가 유지되는가?
+
+Why:
+  Phase 11의 100-image dense-small subset에서는 UniformOnly가 의외로 강했고,
+  dense-small-heavy regime이 WGSM/rank 계열의 limitation일 수 있다는 의심이 있었다.
+
+Check:
+  400-image run에서 small_gt >= 20인 image만 다시 모아
+  overall / size-stratified recall을 재계산한다.
+```
+
+Output files:
+
+```text
+WGSM/SAM evaluation/phase14_lvis_400img/run_400img_core5_v1/lvis_metrics/dense_small_subset_images_smallgte20.json
+WGSM/SAM evaluation/phase14_lvis_400img/run_400img_core5_v1/lvis_metrics/dense_small_subset_by_case_smallgte20.csv
+WGSM/SAM evaluation/phase14_lvis_400img/run_400img_core5_v1/lvis_metrics/dense_small_subset_by_case_size_smallgte20.csv
+WGSM/SAM evaluation/phase14_lvis_400img/run_400img_core5_v1/lvis_metrics/dense_small_subset_by_variant_smallgte20.csv
+WGSM/SAM evaluation/phase14_lvis_400img/run_400img_core5_v1/lvis_metrics/dense_small_subset_by_variant_size_smallgte20.csv
+```
+
+Dense-small subset:
+
+```text
+definition: small_gt >= 20
+images: 27
+total GT: 1568
+```
+
+#### Dense-Small Overall Results
+
+| variant | n images | GT sum | pred_after mean | R50 macro | R75 macro | mR macro | R50 micro | R75 micro | dup_before mean |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 27 | 1568 | 54.52 | 0.1907 | 0.1424 | 0.1336 | 0.1926 | 0.1524 | 266.37 |
+| UniformOnly-128 | 27 | 1568 | 57.04 | 0.1919 | 0.1313 | 0.1283 | 0.1907 | 0.1397 | 266.22 |
+| Hybrid-M32-rank_percentile | 27 | 1568 | 59.93 | 0.2044 | 0.1439 | 0.1380 | 0.1971 | 0.1429 | 156.59 |
+| Hybrid-M32-rank_percentile-u0.75 | 27 | 1568 | 60.56 | 0.2126 | 0.1454 | 0.1413 | 0.2066 | 0.1486 | 192.78 |
+| Hybrid-M32-raw-u0.75 | 27 | 1568 | 60.59 | 0.2134 | 0.1494 | 0.1429 | 0.2085 | 0.1531 | 193.52 |
+
+> **Important Finding — the 100-image dense-small conclusion changed at 400 images.**
+>
+> Phase 11의 100-image dense-small subset에서는 UniformOnly가 가장 강하게 보였지만,
+> 400-image dense-small subset에서는 `Hybrid-M32-raw-u0.75`가 overall macro/micro 지표에서 가장 높다.
+>
+> 즉 dense-small-heavy regime을 단순히 “uniform coverage가 이기는 영역”으로 결론내리면 안 된다.
+> 더 큰 scale에서는 WGSM-u0.75가 dense scene에서도 회복되는 패턴이 보인다.
+
+Dense-small overall winner:
+
+```text
+R50 macro: raw-u0.75 = 0.2134
+R75 macro: raw-u0.75 = 0.1494
+mR macro : raw-u0.75 = 0.1429
+R50 micro: raw-u0.75 = 0.2085
+R75 micro: raw-u0.75 = 0.1531
+```
+
+다만 차이는 매우 크지는 않다.
+특히 R75 micro에서는 `raw-u0.75`와 `DenseGrid`가 거의 붙어 있다.
+
+```text
+raw-u0.75 R75 micro = 0.1531
+DenseGrid R75 micro = 0.1524
+difference           = 0.0007
+```
+
+따라서 dense-small overall에서는 `raw-u0.75`가 가장 안정적인 후보지만,
+dense/grid coverage baseline이 여전히 강한 counter-pressure로 남아 있다.
+
+#### Dense-Small Subset by GT Size
+
+##### Small GT within dense-small subset
+
+| variant | GT sum | R50 macro | R75 macro | mR macro | R50 micro | R75 micro |
+|---|---:|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 1259 | 0.0805 | 0.0592 | 0.0530 | 0.0675 | 0.0516 |
+| UniformOnly-128 | 1259 | 0.0843 | 0.0477 | 0.0475 | 0.0691 | 0.0437 |
+| Hybrid-M32-rank_percentile | 1259 | 0.1173 | 0.0709 | 0.0709 | 0.0945 | 0.0580 |
+| Hybrid-M32-rank_percentile-u0.75 | 1259 | 0.1156 | 0.0686 | 0.0687 | 0.0937 | 0.0580 |
+| Hybrid-M32-raw-u0.75 | 1259 | 0.1164 | 0.0729 | 0.0705 | 0.0961 | 0.0620 |
+
+Small-only dense subset에서는 WGSM 계열이 DenseGrid/Uniform보다 명확히 강하다.
+
+```text
+small mR macro:
+rank      = 0.0709
+raw-u0.75 = 0.0705
+rank-u0.75 = 0.0687
+DenseGrid = 0.0530
+Uniform   = 0.0475
+```
+
+이는 매우 중요한 보정이다.
+Phase 11에서 “dense-small은 coverage baseline이 강하다”고 보였던 이유는,
+small GT 자체만이 아니라 같은 dense image 안에 있는 medium/large GT contribution까지 섞여 있었기 때문이다.
+
+400-image에서 small GT만 분리하면 결론은 오히려 더 명확하다.
+
+```text
+For actual small objects in dense scenes,
+WGSM variants are stronger than DenseGrid/Uniform.
+```
+
+##### Medium GT within dense-small subset
+
+| variant | GT sum | R50 macro | R75 macro | mR macro | R50 micro | R75 micro |
+|---|---:|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 280 | 0.7225 | 0.5694 | 0.5383 | 0.6857 | 0.5429 |
+| UniformOnly-128 | 280 | 0.6722 | 0.5378 | 0.5104 | 0.6643 | 0.5214 |
+| Hybrid-M32-rank_percentile | 280 | 0.6362 | 0.5234 | 0.4791 | 0.5893 | 0.4714 |
+| Hybrid-M32-rank_percentile-u0.75 | 280 | 0.6789 | 0.5393 | 0.5022 | 0.6464 | 0.5036 |
+| Hybrid-M32-raw-u0.75 | 280 | 0.6839 | 0.5480 | 0.5070 | 0.6464 | 0.5107 |
+
+Medium GT에서는 DenseGrid가 압도적으로 강하다.
+이건 Phase 14 전체 medium 결과에서 봤던 “medium-object anomaly”가 dense-small subset에서도 유지된다는 뜻이다.
+
+```text
+medium mR macro:
+DenseGrid = 0.5383
+Uniform   = 0.5104
+raw-u0.75 = 0.5070
+rank-u0.75 = 0.5022
+rank      = 0.4791
+```
+
+즉 dense-small image 안에서는,
+작은 물체는 WGSM이 더 잘 잡지만,
+동일 이미지 안의 medium-size 물체는 DenseGrid가 더 안정적으로 덮는다.
+
+이 패턴은 다음 단계에서 반드시 원인을 봐야 한다.
+가능한 가설은 다음과 같다.
+
+```text
+1. DenseGrid가 image-wide coverage를 유지해서 medium GT 중심부를 더 자주 찍는다.
+2. WGSM-u0.75는 small/region-aware 후보에 budget을 더 쓰면서 medium object 내부 coverage가 줄어든다.
+3. Postprocess duplicate removal 이후 medium object에 남는 representative mask 수가 DenseGrid 쪽에서 더 안정적이다.
+```
+
+##### Large GT within dense-small subset
+
+| variant | GT sum | R50 macro | R75 macro | mR macro | R50 micro | R75 micro |
+|---|---:|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 29 | 0.8692 | 0.7385 | 0.6681 | 0.8621 | 0.7586 |
+| UniformOnly-128 | 29 | 0.9077 | 0.6038 | 0.6108 | 0.8966 | 0.6207 |
+| Hybrid-M32-rank_percentile | 29 | 0.8885 | 0.6423 | 0.6242 | 0.8621 | 0.6552 |
+| Hybrid-M32-rank_percentile-u0.75 | 29 | 0.8308 | 0.6423 | 0.5819 | 0.8621 | 0.6552 |
+| Hybrid-M32-raw-u0.75 | 29 | 0.8308 | 0.6423 | 0.5838 | 0.8621 | 0.6552 |
+
+Large GT는 표본이 29개뿐이라 강한 결론을 내리기 어렵다.
+이 subset 안에서는 DenseGrid가 mR/R75에서 높고 Uniform이 R50에서 높지만,
+Phase 14 전체 large result에서는 rank 계열이 가장 안정적이었다.
+
+따라서 large result는 dense-small subset만으로 재해석하지 않는다.
+
+#### Dense-Small Interpretation
+
+400-image dense-small 분석은 Phase 11의 해석을 다음처럼 수정한다.
+
+```text
+Old interpretation from 100-image dense-small:
+  Dense-small-heavy scenes may favor uniform/dense coverage overall.
+
+Updated interpretation from 400-image dense-small:
+  Actual small GT in dense scenes favors WGSM.
+  Medium GT inside dense scenes still strongly favors DenseGrid.
+  Overall dense-small winner becomes raw-u0.75,
+  but the medium-object DenseGrid anomaly remains unresolved.
+```
+
+따라서 dense-small-heavy regime은 WGSM의 단순 실패 사례라기보다,
+scale별로 서로 다른 sampling behavior가 충돌하는 중요한 diagnostic regime이다.
+
+이 발견은 중요하다.
+왜냐하면 논문/발표에서 WGSM의 장점을 다음처럼 더 정교하게 말할 수 있게 되었기 때문이다.
+
+```text
+WGSM is not merely better because it samples more object-aware points.
+It improves small-object recall even in crowded scenes,
+while dense/grid coverage remains very competitive for medium objects.
+```
+
+Next analysis target:
+
+```text
+medium-object anomaly:
+  why does DenseGrid remain strongest for medium GT,
+  especially inside dense-small-heavy images?
+```
+
+---
+
 ### Seher-Style BBox Proposal Recall@K
 
 400-image proposal export 이후 bbox proposal Recall@K도 계산했다.
