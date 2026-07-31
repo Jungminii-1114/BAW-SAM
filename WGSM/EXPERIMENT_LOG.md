@@ -4582,3 +4582,1118 @@ rank는 다음 역할에서 여전히 중요하다.
 
 Open-ended/VLM full evaluation은 아직 본 실험으로 확장하지 않는다.
 먼저 proposal-stage 결론을 Phase 14 기준으로 문서화하고, medium/dense-small behavior를 더 명확히 설명한다.
+
+---
+
+## Phase 15A — Open-Ended/VLM Bridge Smoke Test
+
+### Purpose
+
+이 단계의 목적은 open-ended object detection 성능을 평가하는 것이 아니다.
+목표는 훨씬 더 좁다.
+
+```text
+Question:
+  WGSM/SAM proposal을 Seher/SAM-OED의 Qwen VLM labeling pipeline에 연결했을 때,
+  proposal -> red-box VLM prompt -> label JSON -> provenance analysis까지
+  end-to-end로 정상 동작하는가?
+
+Non-goal:
+  이 단계에서는 AP/AR-style open-ended detection metric을 계산하지 않는다.
+  label 품질을 최종 결론으로 삼지도 않는다.
+```
+
+이 smoke test가 필요한 이유는, proposal-stage 결과가 좋아도 VLM labeling 단계에서 다음 문제가 생길 수 있기 때문이다.
+
+```text
+1. Seher-style proposal JSON을 qwen_label_crops.py가 제대로 읽지 못함
+2. Qwen output에서 annotation id / image id / bbox / score가 깨짐
+3. WGSM provenance(variant, source_stage, query_index 등)가 사라짐
+4. red-box visualization은 만들어지지만 label 분석과 join이 불가능함
+5. VLM이 object가 아니라 background/part/generic label을 많이 냄
+```
+
+따라서 Phase 15A에서는 “연결이 살아 있는지”와 “다음 단계에서 무엇을 고쳐야 하는지”만 확인한다.
+
+---
+
+### Input
+
+Phase 14 400-image core5 proposal export에서 현재 main overall proposal candidate인 `Hybrid-M32-raw-u0.75`만 선택했다.
+
+Source proposal JSON:
+
+```text
+WGSM/SAM evaluation/phase14_lvis_400img/run_400img_core5_v1/seher_proposal_export/phase14_400img_core5_proposals_seher_style.json
+```
+
+VLM smoke input:
+
+```text
+WGSM/SAM evaluation/phase15_openended_smoke/phase15_raw_u075_5img_top5_vlm_input.json
+```
+
+Subset:
+
+```text
+variant: Hybrid-M32-raw-u0.75
+images: 5
+top proposals per image: 5
+total proposals: 25
+image ids: 139, 285, 632, 724, 776
+```
+
+이 구성은 intentionally small이다.
+목적은 Qwen full-scale labeling이 아니라, 5-image 수준에서 bridge contract를 검증하는 것이다.
+
+---
+
+### Qwen Red-Box Labeling
+
+Command style:
+
+```text
+qwen_label_crops.py
+  --red-box
+  --red-box-expand 0.03
+  --model-id Qwen/Qwen3-VL-4B-Instruct
+  --batch-size 4
+```
+
+1-image first pass:
+
+```text
+5 annotations labeled in 1.2s
+throughput: 4.2 ann/s
+```
+
+5-image output:
+
+```text
+WGSM/SAM evaluation/phase15_openended_smoke/phase15_raw_u075_5img_top5_qwen_redbox_smoke_5img_provenancefix.json
+```
+
+Analysis output:
+
+```text
+WGSM/SAM evaluation/phase15_openended_smoke/vlm_smoke_analysis/phase15_raw_u075_5img_top5_qwen_redbox_smoke_5img_provenancefix/
+```
+
+WGSM provenance visualization output:
+
+```text
+WGSM/SAM evaluation/phase15_openended_smoke/wgsm_vlm_visualizations/phase15_raw_u075_5img_top5_qwen_redbox_smoke_5img_provenancefix/
+```
+
+---
+
+### Bridge Result
+
+The VLM bridge succeeded.
+
+```text
+records_total: 25
+labeled_count: 25
+unknown_count: 2
+non_unknown_count: 23
+unknown_rate: 0.08
+image_count_labeled: 5
+```
+
+All required provenance fields are preserved after the patch:
+
+```text
+id
+image_id
+bbox
+score
+sam_score
+variant
+proposal_index
+original_mask_index
+query_index
+query_x
+query_y
+source
+source_stage
+region_id
+vlm_label
+```
+
+Source distribution:
+
+| source | count |
+|---|---:|
+| uniform | 20 |
+| weighted | 5 |
+
+Source-stage distribution:
+
+| source_stage | count |
+|---|---:|
+| H1 | 4 |
+| H2 | 1 |
+| None | 20 |
+
+`None` mostly corresponds to uniform-source proposals, which do not have H1/H2/H3 stage provenance.
+
+This source distribution is itself useful: in the top-5 high-score proposals per image for `Hybrid-M32-raw-u0.75`, most selected proposals came from the uniform portion, not the weighted H-branches.
+This should be remembered when interpreting VLM label quality from this tiny smoke subset.
+
+---
+
+### Labels Observed
+
+Top raw VLM labels:
+
+| label | count |
+|---|---:|
+| stop | 4 |
+| teddy | 4 |
+| unknown | 2 |
+| bear | 2 |
+| bed | 2 |
+| television | 1 |
+| radiator | 1 |
+| ceiling | 1 |
+| cabinet | 1 |
+| nose | 1 |
+| ear | 1 |
+| window | 1 |
+| carpet | 1 |
+| basket | 1 |
+| tree | 1 |
+| clothing | 1 |
+
+Some labels are qualitatively plausible:
+
+```text
+bear
+bed
+cabinet
+radiator
+television
+window
+basket
+tree
+```
+
+But this smoke test immediately exposes the next open-ended detection problem:
+
+```text
+background-ish labels:
+  ceiling, carpet
+
+part labels:
+  nose, ear
+
+generic / synonym-normalization issues:
+  stop -> likely stop_sign
+  teddy -> likely teddy_bear
+  clothing -> too generic
+
+high-confidence unknown:
+  unknown can have very high vlm_score,
+  so VLM score alone cannot be interpreted as semantic correctness.
+```
+
+Therefore the next required module is not a larger VLM run yet.
+The next required module is label normalization/status assignment.
+
+---
+
+### Implementation Notes
+
+Two small utilities were added for this phase:
+
+```text
+WGSM/analyze_vlm_smoke_results.py
+WGSM/visualize_vlm_smoke_results.py
+```
+
+`analyze_vlm_smoke_results.py` summarizes Qwen output and checks that WGSM provenance is preserved.
+
+`visualize_vlm_smoke_results.py` creates research-oriented overlays that include:
+
+```text
+VLM label / VLM score
+SAM score
+source_stage/source
+query_index / proposal_index
+optional query point
+```
+
+Seher-side patch:
+
+```text
+Seher_code/SAM_OED-main/qwen_label_crops.py
+```
+
+Patch reason:
+
+```text
+_coco_to_predictions() originally kept only a small fixed subset of COCO fields.
+This removed WGSM provenance such as variant/source_stage/query_index.
+The function now preserves extra annotation fields before adding file_name,
+image size, sam_score, and vlm output fields.
+```
+
+This patch is important because open-ended detection analysis requires tracing each VLM label back to the original proposal source.
+
+---
+
+### Phase 15A Decision
+
+Phase 15A passes as an end-to-end bridge smoke test.
+
+```text
+WGSM proposal
+  -> Seher-style proposal JSON
+  -> Qwen red-box labeling
+  -> provenance-preserved prediction JSON
+  -> label/provenance summary
+  -> WGSM visualization
+```
+
+The next step is:
+
+```text
+Phase 15B:
+  VLM label normalization and status assignment
+```
+
+Before any 50-image or larger open-ended run, raw VLM labels must be mapped into an evaluable label space.
+At minimum, each raw label should receive:
+
+```text
+raw_vlm_label
+normalized_label
+label_status:
+  valid_lvis
+  synonym_mapped
+  background
+  part
+  generic
+  unknown
+  invalid
+```
+
+---
+
+## Phase 15B — VLM Label Normalization and Status Assignment
+
+### Purpose
+
+Phase 15A에서 VLM bridge는 성공했지만, raw VLM label을 그대로 open-ended detection metric에 넣을 수 없다는 문제가 드러났다.
+
+이 단계의 목적은 다음 질문을 확인하는 것이다.
+
+```text
+Question:
+  Qwen이 낸 raw label을 LVIS category space에 맞춰
+  평가 가능한 label과 평가하면 안 되는 label로 분리할 수 있는가?
+
+Why:
+  raw VLM output에는 LVIS category name뿐 아니라
+  background, object part, generic label, unknown, synonym/abbreviation이 섞여 있다.
+
+Check:
+  25-proposal smoke output에 대해
+  normalized_label과 label_status를 붙인다.
+```
+
+---
+
+### Added Script
+
+```text
+WGSM/normalize_vlm_labels.py
+```
+
+The script loads LVIS categories from:
+
+```text
+data/annotations/lvis_v1_val.json
+```
+
+and assigns:
+
+```text
+raw_vlm_label
+normalized_label
+label_status
+normalization_reason
+lvis_category_id
+```
+
+Status definitions:
+
+| status | meaning |
+|---|---|
+| valid_lvis | raw label directly matches an LVIS category name or synonym |
+| synonym_mapped | project/local alias maps to an LVIS category |
+| background | stuff/background label, not a countable object proposal |
+| part | object part label |
+| generic | too broad for LVIS evaluation |
+| unknown | VLM explicitly returned unknown |
+| invalid | non-empty label with no LVIS match or known status |
+
+Local aliases used in this first version:
+
+| raw label | normalized LVIS label |
+|---|---|
+| stop | stop_sign |
+| stop sign | stop_sign |
+| teddy | teddy_bear |
+| teddy bear | teddy_bear |
+| tv | television_set |
+| television | television_set |
+
+The alias table is intentionally conservative.
+It should grow only when the mapping is obvious or backed by LVIS synonyms/category inspection.
+
+---
+
+### 25-Proposal Smoke Normalization Result
+
+Input:
+
+```text
+WGSM/SAM evaluation/phase15_openended_smoke/phase15_raw_u075_5img_top5_qwen_redbox_smoke_5img_provenancefix.json
+```
+
+Output:
+
+```text
+WGSM/SAM evaluation/phase15_openended_smoke/label_normalization/phase15_raw_u075_5img_top5_qwen_redbox_smoke_5img_provenancefix/
+```
+
+Generated files:
+
+```text
+phase15_raw_u075_5img_top5_qwen_redbox_smoke_5img_provenancefix_normalized.json
+label_normalization_summary.json
+label_normalization_by_status.csv
+label_normalization_by_label.csv
+label_normalization_predictions.csv
+```
+
+Summary:
+
+```text
+records_total: 25
+evaluable_lvis_label_count: 16
+evaluable_lvis_label_rate: 0.64
+```
+
+Status counts:
+
+| label_status | count |
+|---|---:|
+| valid_lvis | 7 |
+| synonym_mapped | 9 |
+| background | 3 |
+| part | 2 |
+| unknown | 2 |
+| generic | 1 |
+| invalid | 1 |
+
+Normalized LVIS labels:
+
+| normalized_label | count |
+|---|---:|
+| stop_sign | 4 |
+| teddy_bear | 4 |
+| bear | 2 |
+| bed | 2 |
+| television_set | 1 |
+| radiator | 1 |
+| cabinet | 1 |
+| basket | 1 |
+
+Detailed raw-label status:
+
+| status | raw label | normalized label | reason | count |
+|---|---|---|---|---:|
+| background | carpet | - | background_or_stuff_label | 1 |
+| background | ceiling | - | background_or_stuff_label | 1 |
+| background | window | - | background_or_stuff_label | 1 |
+| generic | clothing | - | too_generic_for_lvis_category | 1 |
+| invalid | tree | - | no_lvis_match_or_known_status | 1 |
+| part | ear | - | object_part_label | 1 |
+| part | nose | - | object_part_label | 1 |
+| synonym_mapped | stop | stop_sign | project_local_alias | 4 |
+| synonym_mapped | teddy | teddy_bear | project_local_alias | 4 |
+| synonym_mapped | television | television_set | project_local_alias | 1 |
+| unknown | unknown | - | vlm_returned_unknown | 2 |
+| valid_lvis | basket | basket | direct_lvis_name | 1 |
+| valid_lvis | bear | bear | direct_lvis_name | 2 |
+| valid_lvis | bed | bed | direct_lvis_name | 2 |
+| valid_lvis | cabinet | cabinet | direct_lvis_name | 1 |
+| valid_lvis | radiator | radiator | direct_lvis_name | 1 |
+
+`tree` was intentionally left as invalid.
+In LVIS v1 categories, there is no generic `tree` category; only related categories such as `Christmas_tree`, `street_sign`, and `streetlight` appear.
+Mapping raw `tree` to one of those would be unsafe.
+
+---
+
+### Interpretation
+
+The bridge can now produce evaluable LVIS labels, but only part of the raw VLM output is directly useful.
+
+```text
+25 raw VLM labels
+  -> 16 evaluable LVIS labels
+  -> 9 non-evaluable labels
+```
+
+The 9 non-evaluable labels are not all the same kind of failure.
+This distinction matters:
+
+```text
+background:
+  proposal likely covers stuff/background rather than a countable object.
+
+part:
+  proposal may cover a meaningful part, but not the intended object-level category.
+
+generic:
+  VLM sees an object but names it too broadly.
+
+unknown:
+  VLM refuses or fails to identify.
+
+invalid:
+  label may be semantically plausible, but not in LVIS category space.
+```
+
+This means future open-ended evaluation should not simply count every non-matching label as the same error.
+At minimum, errors should be separated into proposal/background errors, part-level errors, label-space normalization errors, and true classification errors.
+
+---
+
+### 50-Image Open-Ended Smoke Input Prepared
+
+After Phase 15B normalization succeeded on 25 proposals, a larger 50-image smoke input was prepared.
+
+Purpose:
+
+```text
+Question:
+  Does the label-status distribution observed in the 5-image smoke persist
+  when the same main proposal variant is expanded to 50 images?
+
+Why:
+  25 proposals are enough to test bridge correctness,
+  but too small to estimate background/part/generic rates.
+```
+
+Input:
+
+```text
+WGSM/SAM evaluation/phase15_openended_smoke/phase15_raw_u075_50img_top5_vlm_input.json
+```
+
+Summary:
+
+```text
+variant: Hybrid-M32-raw-u0.75
+images: 50
+top proposals per image: 5
+annotations: 250
+```
+
+This is still a smoke-scale open-ended run, not a full evaluation.
+It is large enough to estimate raw-label/status failure modes, but small enough to inspect manually if something breaks.
+
+Recommended next command:
+
+```bash
+cd /mnt/nvme1/Jungmin/Seher_code/SAM_OED-main
+
+export QWEN_MAX_PIXELS=786432
+
+python3 qwen_label_crops.py \
+  --input "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/phase15_openended_smoke/phase15_raw_u075_50img_top5_vlm_input.json" \
+  --img-dir "/mnt/nvme1/Jungmin/data/val2017" \
+  --output "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/phase15_openended_smoke/phase15_raw_u075_50img_top5_qwen_redbox_smoke_provenancefix.json" \
+  --model-id "Qwen/Qwen3-VL-4B-Instruct" \
+  --batch-size 4 \
+  --max-images 50 \
+  --red-box \
+  --red-box-expand 0.03 \
+  --run-name "phase15_raw_u075_50img_top5_redbox_smoke_provenancefix"
+```
+
+Post-run analysis:
+
+```bash
+cd /mnt/nvme1/Jungmin/WGSM
+
+python3 analyze_vlm_smoke_results.py \
+  --input "SAM evaluation/phase15_openended_smoke/phase15_raw_u075_50img_top5_qwen_redbox_smoke_provenancefix.json"
+
+python3 normalize_vlm_labels.py \
+  --input "SAM evaluation/phase15_openended_smoke/phase15_raw_u075_50img_top5_qwen_redbox_smoke_provenancefix.json" \
+  --write-normalized-json
+
+python3 visualize_vlm_smoke_results.py \
+  --input "SAM evaluation/phase15_openended_smoke/phase15_raw_u075_50img_top5_qwen_redbox_smoke_provenancefix.json" \
+  --image-dir "/mnt/nvme1/Jungmin/data/val2017" \
+  --draw-query-point
+```
+
+---
+
+## Phase 15C — Source/Stage-Balanced VLM Smoke Test
+
+### Motivation: Top-Score Selection Bias
+
+Phase 15A/B used image-level top SAM-score proposals for the VLM smoke test.
+That was useful for testing whether the technical bridge works, but it introduced a serious experimental bias.
+
+The 25-proposal top-score smoke subset had the following source distribution:
+
+```text
+uniform: 20
+weighted: 5
+  H1: 4
+  H2: 1
+  H3: 0
+```
+
+This matters because WGSM's main research motivation is not simply to label easy, high-score proposals.
+The point of WGSM is to add region-aware weighted branches that can propose objects uniform sampling may miss.
+
+Therefore, top-score selection mostly answers:
+
+```text
+Can Qwen label easy/high-confidence SAM proposals?
+```
+
+It does not answer:
+
+```text
+Can Qwen label the objects found by WGSM weighted branches?
+```
+
+This is a crucial distinction.
+If we scale top-score VLM labeling directly to 50/100 images, we may simply accumulate biased evidence about easy uniform-dominated proposals.
+
+---
+
+### Stage-Balanced Input
+
+To correct this sampling bias, `prepare_vlm_labeling_subset.py` was extended with:
+
+```text
+--selection-mode stage_balanced
+--stage-targets "uniform:2,H1:1,H2:1,H3:2"
+--require-stage-targets
+```
+
+New input:
+
+```text
+WGSM/SAM evaluation/phase15_openended_smoke/phase15_raw_u075_5img_stagebalanced_vlm_input.json
+```
+
+Selected images:
+
+```text
+139
+885
+1268
+1353
+1425
+```
+
+The images were selected because each could satisfy all requested stage targets.
+
+Final source/stage distribution:
+
+| bucket | count |
+|---|---:|
+| uniform | 10 |
+| H1 | 5 |
+| H2 | 5 |
+| H3 | 10 |
+
+Each image contributes:
+
+```text
+uniform: 2
+H1: 1
+H2: 1
+H3: 2
+```
+
+This input is much better aligned with the real question:
+
+```text
+Are WGSM weighted-branch proposals labelable by the VLM?
+```
+
+---
+
+### Stage-Balanced Qwen Result
+
+Qwen red-box output:
+
+```text
+WGSM/SAM evaluation/phase15_openended_smoke/phase15_raw_u075_5img_stagebalanced_qwen_redbox_smoke.json
+```
+
+Analysis output:
+
+```text
+WGSM/SAM evaluation/phase15_openended_smoke/vlm_smoke_analysis/phase15_raw_u075_5img_stagebalanced_qwen_redbox_smoke/
+```
+
+Normalization output:
+
+```text
+WGSM/SAM evaluation/phase15_openended_smoke/label_normalization/phase15_raw_u075_5img_stagebalanced_qwen_redbox_smoke/
+```
+
+WGSM visualization output:
+
+```text
+WGSM/SAM evaluation/phase15_openended_smoke/wgsm_vlm_visualizations/phase15_raw_u075_5img_stagebalanced_qwen_redbox_smoke/
+```
+
+Overall result:
+
+```text
+records_total: 30
+labeled: 30
+unknown: 10
+evaluable_lvis_label_count: 5
+evaluable_lvis_label_rate: 0.1667
+```
+
+This is dramatically different from the top-score smoke:
+
+| smoke subset | proposals | source distribution | LVIS-evaluable | rate | unknown |
+|---|---:|---|---:|---:|---:|
+| top-score | 25 | uniform 20 / weighted 5 | 16 | 0.6400 | 2 |
+| stage-balanced | 30 | uniform 10 / weighted 20 | 5 | 0.1667 | 10 |
+
+This confirms that the original top-score smoke was indeed biased toward easier proposals.
+
+---
+
+### Status by Source/Stage
+
+| bucket | total | evaluable | evaluable rate | status summary |
+|---|---:|---:|---:|---|
+| uniform | 10 | 1 | 0.100 | background 1, unknown 3, invalid 5, valid_lvis 1 |
+| H1 | 5 | 1 | 0.200 | valid_lvis 1, invalid 1, background 1, unknown 2 |
+| H2 | 5 | 3 | 0.600 | synonym_mapped 1, valid_lvis 2, part 1, unknown 1 |
+| H3 | 10 | 0 | 0.000 | unknown 4, invalid 4, background 1, generic 1 |
+
+The most important observation is that H2 is surprisingly labelable:
+
+```text
+H2 evaluable rate = 3 / 5 = 60%
+```
+
+Meanwhile H3 is very difficult under the current red-box-only prompt:
+
+```text
+H3 evaluable rate = 0 / 10 = 0%
+```
+
+This does not immediately mean H3 is useless.
+It means the current VLM labeling setup cannot convert these H3 proposals into LVIS-evaluable labels.
+
+Possible explanations:
+
+```text
+1. H3 proposals are genuinely lower quality or too fragmentary.
+2. H3 proposals often cover parts/background/context rather than a complete object.
+3. Red-box-only prompting is insufficient for small/ambiguous H3 proposals.
+4. Qwen emits semantically plausible but non-LVIS labels for H3 proposals.
+5. Current label normalization is still too conservative for some H3 outputs.
+```
+
+Therefore the next step is not to discard H3.
+The next step is to diagnose H3 failure mode directly.
+
+---
+
+### Phase 15C Decision
+
+The stage-balanced smoke test should replace the top-score smoke as the main qualitative VLM bridge test.
+
+Current conclusion:
+
+```text
+Top-score VLM smoke:
+  good for checking bridge mechanics,
+  biased toward easy/uniform proposals.
+
+Stage-balanced VLM smoke:
+  better for testing WGSM branch labelability,
+  reveals that H2 is labelable but H3 is label-hard.
+```
+
+Next diagnostic:
+
+```text
+Phase 15D:
+  H3-only prompt diagnosis
+```
+
+Phase 15D should compare:
+
+```text
+H3 red-box-only
+vs
+H3 two-image CoT
+```
+
+The goal is to separate proposal quality failure from VLM prompt/context failure.
+
+---
+
+## Phase 15D — 50-Image Top-Score Stream and H3 Paired CoT Diagnosis
+
+### Purpose
+
+Phase 15C originally suggested that H3 might need a special VLM policy, because the 5-image stage-balanced subset showed:
+
+```text
+H3 red-box evaluable: 0 / 10
+H3 two-image-cot evaluable: 3 / 10
+```
+
+However, this was a very small and intentionally stage-balanced diagnostic subset.
+Before designing a selective H3-only CoT policy, the result needed to be rechecked on the actual top-score proposal stream.
+
+Phase 15D therefore uses the 50-image top-score stream as the main reference.
+
+Questions:
+
+```text
+1. In the realistic top-score stream, how labelable are H3 proposals with red-box prompting?
+2. If we re-label the same H3 proposals with two-image CoT, does evaluable LVIS rate improve?
+3. Is there enough evidence to justify a special H3-only selective CoT policy?
+```
+
+---
+
+### Track A — 50-Image Top-Score Red-Box Stream
+
+Input:
+
+```text
+WGSM/SAM evaluation/phase15_openended_smoke/phase15_raw_u075_50img_top5_vlm_input.json
+```
+
+Output:
+
+```text
+WGSM/SAM evaluation/phase15_openended_smoke/phase15_raw_u075_50img_top5_qwen_redbox_smoke_provenancefix.json
+```
+
+Configuration:
+
+```text
+variant: Hybrid-M32-raw-u0.75
+images: 50
+top proposals per image: 5
+total proposals: 250
+prompt: red-box
+```
+
+Source/stage distribution:
+
+| bucket | count |
+|---|---:|
+| uniform | 201 |
+| H1 | 9 |
+| H2 | 4 |
+| H3 | 36 |
+
+Overall VLM/normalization result:
+
+```text
+records_total: 250
+labeled: 250
+unknown: 60
+evaluable_lvis_label_count: 99
+evaluable_lvis_label_rate: 0.3960
+```
+
+Status counts:
+
+| status | count |
+|---|---:|
+| valid_lvis | 73 |
+| synonym_mapped | 26 |
+| invalid | 60 |
+| unknown | 60 |
+| background | 16 |
+| generic | 12 |
+| part | 3 |
+
+This 50-image top-score stream is the current main open-ended smoke result.
+It is much more representative than the 25-proposal initial smoke.
+
+---
+
+### H3 Red-Box Baseline from Track A
+
+From the 250 Track A proposals, H3 contributes 36 proposals.
+
+H3 red-box baseline:
+
+```text
+H3 n = 36
+evaluable = 14
+evaluable rate = 0.3889
+```
+
+Status counts:
+
+| status | count |
+|---|---:|
+| valid_lvis | 11 |
+| synonym_mapped | 3 |
+| invalid | 9 |
+| unknown | 7 |
+| generic | 3 |
+| background | 2 |
+| part | 1 |
+
+This revises the earlier Phase 15C interpretation.
+H3 is not inherently near-zero labelable under red-box prompting.
+The earlier 0/10 result was a small-sample diagnostic artifact.
+
+Revised interpretation:
+
+```text
+Old:
+  H3 red-box is essentially unusable.
+
+New:
+  In the 50-image top-score stream,
+  H3 red-box already reaches 14/36 = 38.9% LVIS-evaluable labels.
+```
+
+Therefore, the premise for an automatic H3-only CoT policy became weaker.
+
+---
+
+### H3 Subset Extraction
+
+Added script:
+
+```text
+WGSM/extract_vlm_subset.py
+```
+
+Purpose:
+
+```text
+Extract H3 proposals from an existing VLM/proposal JSON while preserving
+annotation ids and proposal provenance, and remove existing VLM labels so the
+same proposals can be re-labeled with another prompt.
+```
+
+Extracted H3 input:
+
+```text
+WGSM/SAM evaluation/phase15_openended_smoke/phase15_raw_u075_50img_top5_h3only_from_trackA_vlm_input.json
+```
+
+Summary:
+
+```text
+records_input: 250
+records_selected: 36
+images_selected: 28
+source_counts: weighted 36
+stage_counts: H3 36
+existing VLM labels removed: yes
+```
+
+---
+
+### H3 Two-Image CoT Candidate
+
+The same 36 H3 proposal ids were re-labeled with two-image CoT.
+
+Output:
+
+```text
+WGSM/SAM evaluation/phase15_openended_smoke/phase15_raw_u075_50img_top5_h3only_from_trackA_qwen_two_image_cot.json
+```
+
+Result:
+
+```text
+records_total: 36
+labeled: 36
+unknown: 6
+evaluable_lvis_label_count: 12
+evaluable_lvis_label_rate: 0.3333
+```
+
+Status counts:
+
+| status | count |
+|---|---:|
+| valid_lvis | 9 |
+| synonym_mapped | 3 |
+| invalid | 16 |
+| unknown | 6 |
+| generic | 1 |
+| part | 1 |
+
+Two-image CoT reduced unknowns slightly:
+
+```text
+red-box unknown: 7
+CoT unknown: 6
+```
+
+But it did not improve LVIS-evaluable rate:
+
+```text
+red-box evaluable: 14 / 36 = 0.3889
+CoT evaluable:     12 / 36 = 0.3333
+```
+
+---
+
+### Pairwise Prompt Comparison
+
+Added script:
+
+```text
+WGSM/compare_vlm_prompt_runs.py
+```
+
+Comparison output:
+
+```text
+WGSM/SAM evaluation/phase15_openended_smoke/prompt_comparison/phase15_raw_u075_50img_top5_qwen_redbox_smoke_provenancefix__vs__phase15_raw_u075_50img_top5_h3only_from_trackA_qwen_two_image_cot/
+```
+
+Pairwise result:
+
+```text
+paired_count: 36
+baseline red-box evaluable: 14 / 36 = 0.3889
+candidate CoT evaluable:    12 / 36 = 0.3333
+improved_count: 3
+degraded_count: 5
+```
+
+Transition counts:
+
+| transition | count |
+|---|---:|
+| invalid -> invalid | 8 |
+| valid_lvis -> valid_lvis | 7 |
+| unknown -> unknown | 4 |
+| valid_lvis -> invalid | 3 |
+| generic -> invalid | 2 |
+| synonym_mapped -> synonym_mapped | 2 |
+| generic -> synonym_mapped | 1 |
+| unknown -> invalid | 1 |
+| unknown -> valid_lvis | 1 |
+| valid_lvis -> unknown | 1 |
+| background -> invalid | 1 |
+| background -> unknown | 1 |
+| synonym_mapped -> invalid | 1 |
+| invalid -> valid_lvis | 1 |
+| part -> part | 1 |
+| unknown -> generic | 1 |
+
+Improved cases:
+
+| ann id | image id | red-box | red-box status | CoT | CoT status | normalized |
+|---:|---:|---|---|---|---|---|
+| 45397 | 1353 | person | generic | child | synonym_mapped | person |
+| 45659 | 1761 | unknown | unknown | airplane | valid_lvis | airplane |
+| 46457 | 4395 | tie | invalid | necktie | valid_lvis | necktie |
+
+Degraded cases:
+
+| ann id | image id | red-box | red-box status | normalized | CoT | CoT status |
+|---:|---:|---|---|---|---|---|
+| 45677 | 1818 | zebra | valid_lvis | zebra | unknown | unknown |
+| 45724 | 2006 | headlight | valid_lvis | headlight | bus | invalid |
+| 46061 | 2587 | banana | valid_lvis | banana | plastic_bag_corner | invalid |
+| 46349 | 3934 | girl | synonym_mapped | person | video_game_controller | invalid |
+| 46664 | 5060 | grill | valid_lvis | grill | grate | invalid |
+
+This is the decisive result for the current selective-CoT idea.
+CoT helped some individual H3 cases, but it also damaged more previously evaluable cases.
+
+---
+
+### Phase 15D Decision
+
+The planned Phase 15E policy:
+
+```text
+Use two-image CoT selectively for H3 proposals.
+```
+
+is not supported by the 50-image paired comparison.
+
+Reason:
+
+```text
+H3 red-box baseline is already 38.9% evaluable.
+H3 two-image CoT drops to 33.3% evaluable.
+Pairwise improved_count = 3, degraded_count = 5.
+```
+
+Therefore:
+
+```text
+Do not adopt H3-only selective CoT as the next policy.
+```
+
+Revised conclusion:
+
+```text
+H3 can be label-hard in some samples,
+but H3 is not uniquely broken under red-box prompting in the top-score stream.
+
+Two-image CoT is not a safe default intervention for H3:
+it sometimes recovers unknown/invalid labels,
+but also converts valid LVIS labels into invalid or unknown outputs.
+```
+
+Next direction should be more conservative:
+
+```text
+1. Keep red-box as the default VLM prompt for the current top-score stream.
+2. Improve label normalization / alias mapping before adding expensive prompt policies.
+3. If CoT is revisited, trigger it by uncertainty/status signals
+   rather than by source_stage alone.
+```
+
+Possible future selective policy:
+
+```text
+Apply CoT only when red-box output is:
+  unknown
+  invalid
+  generic
+
+Do not apply CoT to already valid_lvis/synonym_mapped labels.
+```
+
+This would avoid the main failure observed here:
+
+```text
+valid_lvis -> invalid/unknown degradation
+```
