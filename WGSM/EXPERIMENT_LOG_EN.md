@@ -308,6 +308,8 @@ The taxonomy script was run on the Phase 16 proposal-level CSV.
 | IoU >= 0.50 | 39 / 240 = 16.3% | 11 / 240 = 4.6% | 7 / 240 = 2.9% | 74 / 240 = 30.8% | 109 / 240 = 45.4% |
 | IoU >= 0.75 | 36 / 240 = 15.0% | 5 / 240 = 2.1% | 5 / 240 = 2.1% | 83 / 240 = 34.6% | 111 / 240 = 46.3% |
 
+![Phase 17 overall error taxonomy](<SAM evaluation/phase17_openended_error_taxonomy/trackA_50img_top5_redbox_phase15e_norm_v2/visualizations/phase17_error_taxonomy_bucket_overview.png>)
+
 The main conclusion is:
 
 ```text
@@ -322,6 +324,8 @@ Stage-level taxonomy also supports the earlier H3 conclusion:
 | H3 | 36 | 7 / 36 = 19.4% |
 | uniform | 191 | 30 / 191 = 15.7% |
 
+![Phase 17 source-stage error taxonomy](<SAM evaluation/phase17_openended_error_taxonomy/trackA_50img_top5_redbox_phase15e_norm_v2/visualizations/phase17_error_taxonomy_by_source_stage_iou050.png>)
+
 This does not prove that H3 is better than uniform, because the sample sizes are
 different. But it does show that H3 is not a special VLM/open-ended failure case.
 
@@ -330,6 +334,32 @@ Current decision:
 ```text
 Do not adopt H3-only selective CoT.
 Prioritize proposal/mask improvement and label-status-triggered retries.
+```
+
+### Qualitative Examples
+
+To make the taxonomy visually interpretable, qualitative overlays were generated
+on real images.
+
+Color convention:
+
+```text
+cyan    = SAM proposal mask
+magenta = best LVIS GT mask
+yellow  = overlap between SAM and GT
+border  = taxonomy bucket color
+```
+
+![Phase 17 qualitative error taxonomy examples](<SAM evaluation/phase17_openended_error_taxonomy/trackA_50img_top5_redbox_phase15e_norm_v2/qualitative_examples/phase17_error_taxonomy_qualitative_montage.png>)
+
+The montage includes one representative example for each bucket:
+
+```text
+good mask + correct label
+good mask + wrong label
+good mask + non-evaluable label
+bad mask + evaluable label
+bad mask + non-evaluable label
 ```
 
 ---

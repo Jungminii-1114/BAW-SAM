@@ -6372,6 +6372,10 @@ openended_error_taxonomy_examples.json
 | IoU ≥ 0.50 | 39 / 240 = 16.3% | 11 / 240 = 4.6% | 7 / 240 = 2.9% | 74 / 240 = 30.8% | 109 / 240 = 45.4% |
 | IoU ≥ 0.75 | 36 / 240 = 15.0% | 5 / 240 = 2.1% | 5 / 240 = 2.1% | 83 / 240 = 34.6% | 111 / 240 = 46.3% |
 
+대표 시각화:
+
+![Phase 17 overall error taxonomy](<SAM evaluation/phase17_openended_error_taxonomy/trackA_50img_top5_redbox_phase15e_norm_v2/visualizations/phase17_error_taxonomy_bucket_overview.png>)
+
 이 결과는 Phase 16의 해석을 더 명확하게 만든다.
 
 ```text
@@ -6397,6 +6401,10 @@ openended_error_taxonomy_examples.json
 | H2 | 4 | 1 = 25.0% | 0 = 0.0% | 0 = 0.0% | 3 = 75.0% |
 | H3 | 36 | 7 = 19.4% | 1 = 2.8% | 1 = 2.8% | 27 = 75.0% |
 | uniform | 191 | 30 = 15.7% | 9 = 4.7% | 6 = 3.1% | 146 = 76.4% |
+
+대표 시각화:
+
+![Phase 17 source-stage error taxonomy](<SAM evaluation/phase17_openended_error_taxonomy/trackA_50img_top5_redbox_phase15e_norm_v2/visualizations/phase17_error_taxonomy_by_source_stage_iou050.png>)
 
 H3는 다시 한 번 특별히 나쁘지 않다.
 
@@ -6429,6 +6437,10 @@ H3-only selective CoT는 채택하지 않는다.
 | generic | 4 | 0 | 0 | 1 | 너무 일반적인 label은 detection 평가에 부적합 |
 | background | 31 | 0 | 0 | 0 | 대부분 실제 object proposal이 아님 |
 | part | 3 | 0 | 0 | 0 | object-level LVIS GT와 대응되지 않음 |
+
+대표 시각화:
+
+![Phase 17 label-status error taxonomy](<SAM evaluation/phase17_openended_error_taxonomy/trackA_50img_top5_redbox_phase15e_norm_v2/visualizations/phase17_error_taxonomy_by_label_status_iou050.png>)
 
 `valid_lvis`는 매우 좋은 상태다.
 
@@ -6472,3 +6484,50 @@ B. label 쪽 선택적 개선:
 
 현재 비중만 보면 우선순위는 A가 더 높다.
 다만 open-ended bridge의 완성도를 빠르게 올리려면 B를 작은 비용으로 먼저 해볼 수도 있다.
+
+---
+
+### Phase 17 Qualitative Examples
+
+그래프만으로는 taxonomy bucket의 의미가 직관적으로 보이지 않기 때문에, 실제 이미지 위에 SAM proposal mask와 LVIS GT mask를 함께 overlay한 qualitative visualization을 추가했다.
+
+시각화 규칙:
+
+```text
+cyan    = SAM proposal mask
+magenta = best LVIS GT mask
+yellow  = SAM ∩ GT overlap
+border  = taxonomy bucket color
+```
+
+생성 스크립트:
+
+```text
+WGSM/visualize_openended_error_taxonomy_examples.py
+```
+
+출력:
+
+```text
+SAM evaluation/phase17_openended_error_taxonomy/
+trackA_50img_top5_redbox_phase15e_norm_v2/
+qualitative_examples/
+```
+
+대표 montage:
+
+![Phase 17 qualitative error taxonomy examples](<SAM evaluation/phase17_openended_error_taxonomy/trackA_50img_top5_redbox_phase15e_norm_v2/qualitative_examples/phase17_error_taxonomy_qualitative_montage.png>)
+
+포함된 예시:
+
+| bucket | image | 핵심 의미 |
+|---|---|---|
+| `good_mask_correct_label` | `000000004395` | H3 proposal이 necktie GT를 잘 덮고 label도 맞춤 |
+| `good_mask_wrong_label` | `000000001532` | mask는 car를 잘 덮었지만 VLM/normalization은 taxi로 해석 |
+| `good_mask_nonevaluable_label` | `000000003845` | glass object를 잘 덮었지만 label이 invalid로 남음 |
+| `bad_mask_evaluable_label` | `000000000776` | teddy_bear label은 맞지만 mask IoU가 threshold 아래 |
+| `bad_mask_nonevaluable_label` | `000000003501` | mask와 label 모두 open-ended 평가에 기여하지 못함 |
+
+이 qualitative 결과는 Phase 17의 수치 해석을 시각적으로 뒷받침한다.
+특히 `good_mask_wrong_label`과 `good_mask_nonevaluable_label`은 label-side 개선 대상이고,
+`bad_mask_evaluable_label`과 `bad_mask_nonevaluable_label`은 proposal/mask-side 개선 대상이라는 구분이 실제 이미지에서도 확인된다.
