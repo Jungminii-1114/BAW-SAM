@@ -67,7 +67,7 @@ from main_execution import build_region_candidate_pools
 
 IMAGE_DIR = os.path.join(_JUNGMIN_ROOT, "data", "val2017")
 CHECKPOINT = os.path.join(_JUNGMIN_ROOT, "sam2.1_l.pt")
-DEFAULT_OUTPUT_DIR = os.path.join(_THIS_DIR, "SAM evaluation", "phase2_sam_bridge")
+DEFAULT_OUTPUT_DIR = os.path.join(_THIS_DIR, "SAM evaluation", "_default_run")
 
 """
 main(): 
@@ -90,7 +90,6 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--img-dir",         default=IMAGE_DIR)
     p.add_argument("--model",           default="sam2.1_l.pt")
     p.add_argument("--output-dir",      default=DEFAULT_OUTPUT_DIR)
-    p.add_argument("--output",          default=None)
     p.add_argument("--total-budget",    type=int, default=128)
     p.add_argument("--variants",        default="all")
     p.add_argument("--checkpoint",      default="")
@@ -245,37 +244,6 @@ def get_variants() -> list[VariantSpec]:
     #     )
     return VARIANTS
 
-def run_prebudget_pipeline(image_path: str) -> PrebudgetResult:
-    """ 
-    x 범위: [0, W)
-    y 범위: [0, H)
-    image shape: (H, W)
-    """
-    regions, img_shape = run_pipeline(image_path)
-
-    h1 = H1InteriorCandidateBuilder(H1Config()).build(regions, img_shape)
-    h2 = H2BoundaryOffsetCandidateBuilder(H2Config()).build(regions, img_shape)
-    h3 = H3RegionGridCandidateBuilder(H3Config()).build(regions)
-
-    score_result = RegionScoreBuilder(RegionScoreConfig()).build(
-        regions,
-        h1.diagnostics,
-    )
-
-    jitter_builder = JitterBuilder(JitterConfig())
-    pools = build_region_candidate_pools(
-        regions,
-        h1,
-        h2,
-        h3,
-        jitter_builder,                         
-        score_result.as_dict(),
-        img_shape,
-    )
-
-    return PrebudgetResult(regions=regions, pools=pools, img_shape=img_shape)
-
-
 def load_sam_model(checkpoint_path) -> SAM:
     # 전체 실행에서 딱 1번만 호출. 루프 안에서 재생성 금지.
     model = SAM(checkpoint_path)
@@ -344,7 +312,7 @@ def extract_scores(result, expected_count: int) -> np.ndarray | None:
 
     return None
 
-def run_sam_predict(model, image_path: str, points:np.array) -> tuple[np.ndarray, float]:
+def run_sam_predict(model, image_path: str, points: np.ndarray) -> tuple[np.ndarray, Optional[np.ndarray], float]:
     # model.predict(source=image_path, points=points.tolist())
     # result.masks.data 추출
     # numpy mask array 변환
@@ -357,7 +325,7 @@ def run_sam_predict(model, image_path: str, points:np.array) -> tuple[np.ndarray
         torch.cuda.synchronize()
 
     start_time = time.time()
-    results = model.predict(image_path, points=points.tolist(), conf=0.0, verbose=True)
+    results = model.predict(image_path, points=points.tolist(), conf=0.0, verbose=False)
 
     if torch.cuda.is_available():
         torch.cuda.synchronize()
@@ -442,6 +410,47 @@ def count_source_stages(final_queries: list[FinalQuery]) -> dict[str, int]:
         counts[stage] += 1
 
     return counts
+
+
+def make_json_safe(value):
+    """Convert numpy/scalar/container values into JSON-serializable Python values."""
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, dict):
+        return {str(k): make_json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [make_json_safe(v) for v in value]
+    return value
+
+
+def serialize_final_queries(final_queries: list[FinalQuery]) -> list[dict]:
+    """
+    Save per-query provenance in the exact same order as points/masks/scores.
+
+    Contract:
+      final_queries[i] <-> masks.npz points[i] <-> masks[i] <-> scores[i]
+
+    PostprocessResult.kept_indices and GT-hit pred indices are therefore direct
+    indices into this list.
+    """
+    rows = []
+    for i, q in enumerate(final_queries):
+        rows.append(
+            {
+                "query_index": int(i),
+                "x": float(q.x),
+                "y": float(q.y),
+                "source": q.source,
+                "source_stage": q.source_stage,
+                "region_id": q.region_id,
+                "quality": None if q.quality is None else float(q.quality),
+                "metadata": make_json_safe(q.metadata or {}),
+            }
+        )
+    return rows
+
 
 def count_duplicate_mask_pairs(
     masks_bool: np.ndarray,
@@ -598,10 +607,19 @@ def write_summary_csv(summary_rows: list[dict], out_path: str) -> None:
     if not summary_rows:
         return
 
-    fieldnames = list(summary_rows[0].keys())
+    # 첫 row 기준으로만 fieldnames를 뽑으면, pipeline_failed(필드 적음) 다음에 ok(필드 많음)
+    # row가 오는 경우 DictWriter가 "필드 초과" 에러를 낸다. 전체 row를 훑어서 등장한 모든
+    # key의 합집합(첫 등장 순서 유지)을 fieldnames로 쓴다.
+    fieldnames: list[str] = []
+    seen: set[str] = set()
+    for row in summary_rows:
+        for key in row.keys():
+            if key not in seen:
+                seen.add(key)
+                fieldnames.append(key)
 
     with open(out_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer = csv.DictWriter(f, fieldnames=fieldnames, restval="")
         writer.writeheader()
         writer.writerows(summary_rows)
 
@@ -677,8 +695,18 @@ def resolve_run_output_dir(base_output_dir: str, run_name: Optional[str], no_run
 
 def save_mask_npz(out_dir: str, masks: np.ndarray, points: np.ndarray, scores: np.ndarray) -> None:
     """
-    Save raw SAM masks and point coordinates for postprocess experiment
+    Save raw SAM masks and point coordinates for postprocess experiment.
+
+    scores가 없거나 masks와 개수가 안 맞으면 조용히 빈 배열로 저장하지 않고 즉시 실패시킨다 --
+    그렇게 저장된 masks.npz는 나중에 postprocess.py에서 "masks/scores count mismatch"로
+    뒤늦게, 원인 파악이 어렵게 터진다.
     """
+    if scores is None or scores.shape[0] != masks.shape[0]:
+        got = "None" if scores is None else str(scores.shape[0])
+        raise ValueError(
+            f"save_mask_npz requires scores aligned with masks "
+            f"(masks={masks.shape[0]}, scores={got})"
+        )
 
     os.makedirs(out_dir, exist_ok=True)
 
@@ -686,7 +714,7 @@ def save_mask_npz(out_dir: str, masks: np.ndarray, points: np.ndarray, scores: n
         os.path.join(out_dir, "masks.npz"),
         masks=(masks > 0.5).astype(np.bool_),
         points=points.astype(np.float32),
-        scores = scores.astype(np.float32) if scores is not None else np.array([], dtype=np.float32),
+        scores=scores.astype(np.float32),
     )
 
 def summarize_scores(scores: np.ndarray | None) -> dict:
@@ -733,6 +761,16 @@ def main():
     if args.variants and args.variants.lower() != "all":
         requested_variants = {name.strip() for name in args.variants.split(",")}
 
+        # 오타난 variant 이름이 섞여 있어도 나머지가 매칭되면 조용히 무시되던 문제 -- 요청한
+        # 이름 중 실제로 존재하지 않는 게 하나라도 있으면 즉시 에러로 알린다.
+        known_names = {v.name for v in get_variants()}
+        unknown = requested_variants - known_names
+        if unknown:
+            raise ValueError(
+                f"Unknown variant name(s) in --variants: {sorted(unknown)}. "
+                f"Known variants: {sorted(known_names)}"
+            )
+
     variants = [
         v for v in get_variants()
         if requested_variants is None or v.name in requested_variants
@@ -776,6 +814,10 @@ def main():
 
             allocate_sec = 0.0
             sam_time = 0.0
+            # try 블록 안 어디서 실패하든(scores 계산 전이라도) except에서 참조 가능하도록
+            # variant마다 매번 초기화한다 -- loop 시작 전에 한 번만 두면 이전 variant의
+            # score_stats가 이번 variant의 실패 원인과 무관하게 재사용되어 버린다.
+            score_stats = summarize_scores(None)
 
             try:
                 allocate_start = time.time()
@@ -837,11 +879,17 @@ def main():
                     "source_counts": source_counts,
                     "stage_counts": stage_counts,
                     "jitter_counts": jitter_counts,
+                    "query_order_contract": (
+                        "final_queries[i] corresponds to masks.npz points[i], "
+                        "masks[i], and scores[i] before postprocess; "
+                        "PostprocessResult.kept_indices are indices into this list."
+                    ),
+                    "final_queries": serialize_final_queries(final_queries),
                     "artifacts": {
                         "points_overlay": "points_overlay.png",
                         "mask_union_overlay": "mask_union_overlay.png",
                         "masks_npz": "masks.npz" if args.save_masks else None
-                    }
+                    },
                 }
 
                 save_outputs(variant_out_dir, smoke_report)
@@ -877,6 +925,7 @@ def main():
                     "allocate_sec": allocate_sec,
                     "sam_sec": sam_time,
                 }
+                summary_row.update(score_stats)
 
             except Exception as e:
                 summary_row = {
@@ -888,15 +937,7 @@ def main():
                     "allocate_sec": allocate_sec,
                     "sam_sec": sam_time,
                 }
-                summary_row.update({
-                    "scores_available": score_stats["scores_available"],
-                    "score_count": score_stats["score_count"],
-                    "score_min": score_stats["score_min"],
-                    "score_max": score_stats["score_max"],
-                    "score_mean": score_stats["score_mean"],
-                    "score_median": score_stats["score_median"],
-                    "score_below_025_count": score_stats["score_below_025_count"],
-                })
+                summary_row.update(score_stats)
 
             summary_rows.append(summary_row)
             write_summary_csv(summary_rows, summary_csv_path)

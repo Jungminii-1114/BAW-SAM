@@ -918,3 +918,1319 @@ Hybrid-M32-rank_percentile
 ```
 
 `Hybrid-M32-raw-u0.25`는 현재 smoke 기준으로는 주요 후보에서 제외하고, weighted-heavy diagnostic variant로만 유지한다.
+
+---
+
+## Phase 7 — 50-Image LVIS Smoke Test
+
+### Purpose
+
+5-image smoke test는 빠른 설계 검증에는 유용하지만, 표본 수가 너무 작다.
+
+Phase 7의 목적은 다음을 확인하는 것이다.
+
+1. 5-image에서 관찰한 Hybrid 우위가 더 큰 subset에서도 유지되는가?
+2. `Hybrid-M32-raw-u0.50`이 여전히 가장 안정적인 대표 후보인가?
+3. `Hybrid-M32-rank_percentile`의 stage quality normalization이 실제 GT recall에도 도움이 되는가?
+4. dense scene에서 Uniform coverage가 강한 현상이 더 큰 subset에서도 관찰되는가?
+
+---
+
+### Experimental Setup
+
+입력 이미지는 `data/val2017`의 파일명 정렬 기준 앞 50장을 사용했다.
+
+실행 command:
+
+```bash
+python3 evaluate_budget_controller_with_sam.py \
+  --variants UniformOnly-128,Hybrid-M32-raw,Hybrid-M32-raw-u0.75,Hybrid-M32-rank_percentile \
+  --max-images 50 \
+  --save-masks \
+  --output-dir "SAM evaluation/phase7_lvis_50img" \
+  --run-name "run_50img_4variant_v1"
+```
+
+SAM run 결과:
+
+```text
+50 images × 4 variants = 200 rows
+all rows status = ok
+points_sent = 128
+masks_returned = 128
+```
+
+LVIS metric 계산 command:
+
+```bash
+python3 evaluate_lvis_metrics_for_run.py \
+  --run-dir "SAM evaluation/phase7_lvis_50img/run_50img_4variant_v1"
+```
+
+결과 저장 위치:
+
+```text
+WGSM/SAM evaluation/phase7_lvis_50img/run_50img_4variant_v1/lvis_metrics/
+```
+
+생성 파일:
+
+```text
+lvis_gt_metric_by_case.csv
+lvis_gt_metric_by_variant.csv
+lvis_gt_metric_details.json
+lvis_gt_metric_skipped.json
+```
+
+---
+
+### LVIS Coverage
+
+50개 이미지 중 2개는 LVIS val annotation에 존재하지 않아 metric 단계에서 skip되었다.
+
+Skipped image IDs:
+
+```text
+000000002261
+000000003255
+```
+
+따라서 실제 LVIS metric은 48개 이미지 기준이다.
+
+```text
+evaluated images = 48
+evaluated rows = 192
+skipped rows = 8  # 2 images × 4 variants
+GT instance sum = 693
+```
+
+GT 분포:
+
+```text
+mean GT count per image = 13.86
+max GT count = 162
+top GT counts = 162, 80, 67, 63, 27
+```
+
+---
+
+### Main Result — By Variant
+
+| Variant | n images | pred_after mean | R@0.50 | R@0.75 | mean R@[.50:.95] | duplicate before | duplicate after |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `UniformOnly-128` | 48 | 32.15 | 0.5052 | 0.4023 | 0.3880 | 1008.6 | 0.0 |
+| `Hybrid-M32-raw` | 48 | 35.56 | 0.5113 | 0.4477 | 0.4076 | 760.9 | 0.0 |
+| `Hybrid-M32-raw-u0.75` | 48 | 36.02 | 0.5440 | 0.4275 | 0.4044 | 813.4 | 0.0 |
+| `Hybrid-M32-rank_percentile` | 48 | 35.19 | 0.5283 | 0.4709 | 0.4251 | 738.1 | 0.0 |
+
+Key result:
+
+```text
+Hybrid-M32-rank_percentile is the best variant in the 50-image LVIS smoke test.
+```
+
+Compared with `UniformOnly-128`:
+
+| Metric | Uniform | Best Hybrid (`rank_percentile`) | Difference |
+|---|---:|---:|---:|
+| R@0.50 | 0.5052 | 0.5283 | +0.0231 |
+| R@0.75 | 0.4023 | 0.4709 | +0.0686 |
+| mean R@[.50:.95] | 0.3880 | 0.4251 | +0.0371 |
+| duplicate before | 1008.6 | 738.1 | -270.5 |
+
+This is the first larger-subset evidence that WGSM-guided hybrid prompt selection improves class-agnostic LVIS recall over uniform-only prompting.
+
+---
+
+### Interpretation
+
+#### 1. UniformOnly is no longer competitive as the main candidate
+
+In the 5-image smoke test, `UniformOnly-128` was still competitive because of the dense image `000000000632`.
+However, over 48 LVIS-evaluable images, it becomes the weakest variant among the four.
+
+```text
+UniformOnly mean R@[.50:.95] = 0.3880
+Best Hybrid mean R@[.50:.95] = 0.4251
+```
+
+Uniform remains useful as a baseline and as a coverage diagnostic, but not as the current main candidate.
+
+#### 2. `Hybrid-M32-rank_percentile` becomes the best variant
+
+Earlier 5-image results suggested that `Hybrid-M32-raw-u0.50` was the safest main candidate.
+The 50-image result changes that interpretation.
+
+`Hybrid-M32-rank_percentile` achieves:
+
+```text
+best R@0.75
+best mean R@[.50:.95]
+lowest duplicate before count
+```
+
+This suggests that stage quality normalization may provide a real benefit once evaluated on a larger subset.
+
+This is important because previous budget-controller diagnostics showed that `rank_percentile` has a known issue:
+
+```text
+H2 sparse-stage bonus
+```
+
+Despite this concern, the 50-image LVIS smoke result indicates that the normalization is not merely a diagnostic artifact; it may improve post-SAM proposal recall in practice.
+
+#### 3. `Hybrid-M32-raw-u0.75` improves R@0.50 but not high-IoU averaged recall
+
+`Hybrid-M32-raw-u0.75` has the best R@0.50:
+
+```text
+R@0.50 = 0.5440
+```
+
+But its `mean R@[.50:.95]` is lower than `Hybrid-M32-rank_percentile` and slightly lower than `Hybrid-M32-raw`.
+
+Interpretation:
+
+```text
+More uniform coverage helps low-threshold object hitting,
+but does not necessarily improve high-quality mask alignment.
+```
+
+This matches the earlier intuition that increasing uniform fraction improves coverage but can reintroduce background/duplicate behavior.
+
+#### 4. `Hybrid-M32-raw` remains a stable improvement over UniformOnly
+
+`Hybrid-M32-raw` is not the best 50-image variant, but it remains useful.
+
+Compared with `UniformOnly-128`:
+
+```text
+mean R@[.50:.95]: 0.3880 → 0.4076
+R@0.75:            0.4023 → 0.4477
+duplicate before:  1008.6 → 760.9
+```
+
+It is still the most interpretable hybrid baseline because it avoids stage quality normalization.
+
+---
+
+### Pairwise Image-Level Comparison
+
+#### `Hybrid-M32-raw` vs `UniformOnly-128`
+
+```text
+wins / ties / losses = 21 / 14 / 13
+mean mR difference = +0.01965
+```
+
+Largest wins for `Hybrid-M32-raw`:
+
+| Image | GT count | Hybrid raw mR | Uniform mR | Difference |
+|---:|---:|---:|---:|---:|
+| 885 | 10 | 0.4400 | 0.1700 | +0.2700 |
+| 3156 | 4 | 0.5750 | 0.3500 | +0.2250 |
+| 2006 | 13 | 0.3846 | 0.1769 | +0.2077 |
+| 1353 | 6 | 0.5500 | 0.3833 | +0.1667 |
+| 1675 | 3 | 0.9333 | 0.7667 | +0.1667 |
+
+Largest losses for `Hybrid-M32-raw`:
+
+| Image | GT count | Hybrid raw mR | Uniform mR | Difference |
+|---:|---:|---:|---:|---:|
+| 1490 | 1 | 0.0000 | 0.3000 | -0.3000 |
+| 5060 | 4 | 0.1750 | 0.4500 | -0.2750 |
+| 1268 | 3 | 0.3333 | 0.5667 | -0.2333 |
+| 785 | 8 | 0.0750 | 0.2000 | -0.1250 |
+| 2149 | 9 | 0.7111 | 0.7889 | -0.0778 |
+
+Interpretation:
+
+```text
+Hybrid-M32-raw improves more images than it hurts, but the effect is not uniform across all scenes.
+```
+
+#### `Hybrid-M32-rank_percentile` vs `Hybrid-M32-raw`
+
+```text
+wins / ties / losses = 10 / 30 / 8
+mean mR difference = +0.01742
+```
+
+This is a subtle but meaningful result:
+
+- many images are tied,
+- but the wins of `rank_percentile` are large enough to improve the average,
+- and the losses are comparatively small.
+
+Largest wins for `rank_percentile` over raw:
+
+| Image | GT count | rank mR | raw mR | Difference |
+|---:|---:|---:|---:|---:|
+| 5037 | 4 | 0.7750 | 0.4500 | +0.3250 |
+| 1268 | 3 | 0.6000 | 0.3333 | +0.2667 |
+| 3553 | 5 | 0.4800 | 0.3200 | +0.1600 |
+| 4795 | 5 | 0.6200 | 0.4800 | +0.1400 |
+| 5001 | 6 | 0.4667 | 0.4333 | +0.0333 |
+
+Largest losses:
+
+| Image | GT count | rank mR | raw mR | Difference |
+|---:|---:|---:|---:|---:|
+| 1584 | 9 | 0.2778 | 0.3333 | -0.0556 |
+| 2157 | 162 | 0.1062 | 0.1315 | -0.0253 |
+| 2006 | 13 | 0.3615 | 0.3846 | -0.0231 |
+| 139 | 18 | 0.3833 | 0.4000 | -0.0167 |
+| 872 | 9 | 0.2667 | 0.2778 | -0.0111 |
+
+Interpretation:
+
+```text
+rank_percentile does not improve every image, but its positive cases are larger than its negative cases.
+```
+
+This makes `Hybrid-M32-rank_percentile` the current best empirical candidate, while `Hybrid-M32-raw` remains the cleaner diagnostic baseline.
+
+---
+
+### GT Count Bin Analysis
+
+To check whether dense scenes behave differently, images were grouped by GT instance count.
+
+Comparison: `Hybrid-M32-raw - UniformOnly-128` in mean recall.
+
+| GT count bin | n images | mean mR diff | wins | losses | ties |
+|---|---:|---:|---:|---:|---:|
+| 1 | 4 | -0.0750 | 0 | 1 | 3 |
+| 2–5 | 18 | +0.0174 | 8 | 4 | 7 |
+| 6–20 | 20 | +0.0520 | 12 | 5 | 3 |
+| 21+ | 5 | -0.0218 | 1 | 4 | 0 |
+
+Key observation:
+
+```text
+Hybrid-M32-raw is strongest on medium-complexity images with 6–20 GT instances,
+but dense scenes with 21+ GT instances still tend to favor UniformOnly.
+```
+
+This confirms the trend first observed in `000000000632`.
+
+Interpretation:
+
+- WGSM-guided prompts help when there are several meaningful objects/regions to guide toward.
+- When the image is extremely dense, uniform spatial coverage can still be valuable.
+- The method’s current weakness is dense multi-instance coverage, not large-object segmentation.
+
+---
+
+### Updated Decision After 50-Image Test
+
+The main empirical candidate should be updated.
+
+Previous 5-image decision:
+
+```text
+Main candidate = Hybrid-M32-raw-u0.50
+```
+
+Updated 50-image decision:
+
+```text
+Main empirical candidate = Hybrid-M32-rank_percentile
+Main diagnostic/interpretable candidate = Hybrid-M32-raw
+```
+
+Current ranking:
+
+| Rank | Variant | Role |
+|---:|---|---|
+| 1 | `Hybrid-M32-rank_percentile` | best empirical candidate |
+| 2 | `Hybrid-M32-raw` | interpretable hybrid baseline |
+| 3 | `Hybrid-M32-raw-u0.75` | coverage-heavy hybrid diagnostic |
+| 4 | `UniformOnly-128` | baseline |
+
+Important nuance:
+
+`Hybrid-M32-rank_percentile` should not be treated as fully solved.
+It still has the known `H2 sparse-stage bonus` issue from Budget Controller analysis.
+However, the 50-image result suggests that this normalization can improve actual LVIS recall despite that concern.
+
+Therefore, the next analysis should inspect:
+
+```text
+stage/source distribution of successful rank_percentile cases
+whether H2-driven gains correspond to real GT hits or incidental bias
+failure cases where rank_percentile loses to raw
+```
+
+---
+
+### Current Research Interpretation
+
+The 50-image LVIS smoke result supports the central direction of the project.
+
+Concise interpretation:
+
+```text
+WGSM-guided hybrid prompt selection outperforms UniformOnly on class-agnostic LVIS recall over a 48-image evaluable subset. The best current variant is Hybrid-M32-rank_percentile, which improves both R@0.75 and mean Recall@[.50:.95] while reducing pre-postprocess duplicate masks. However, dense multi-instance scenes remain challenging, and uniform spatial coverage can still outperform hybrid selection in those cases.
+```
+
+This is a stronger result than the 5-image smoke test because:
+
+1. the sample size is larger,
+2. UniformOnly is clearly below the best hybrid,
+3. the best variant changed from raw to rank_percentile, revealing a real design axis,
+4. the dense-scene failure mode is reproducible rather than anecdotal.
+
+---
+
+### Next Steps After Phase 7
+
+Recommended next steps:
+
+1. Add this Phase 7 result to README/summary tables.
+2. Analyze `Hybrid-M32-rank_percentile` gains by source stage and query provenance.
+3. Inspect top win/loss images visually:
+
+```text
+rank wins: 5037, 1268, 3553, 4795
+rank losses: 1584, 2157, 2006, 139
+raw losses to Uniform: 1490, 5060, 1268, 785
+```
+
+4. Add size-stratified recall for the 48-image subset.
+5. Consider a 100-image LVIS subset after the stage/provenance analysis.
+
+---
+
+## Phase 8 — Rank Percentile vs Raw Provenance Analysis
+
+### Purpose
+
+Phase 7에서 `Hybrid-M32-rank_percentile`이 50-image LVIS smoke test의 best variant로 올라왔다.
+
+하지만 이전 Budget Controller 분석에서 `rank_percentile`에는 다음과 같은 우려가 있었다.
+
+```text
+H2 sparse-stage bonus
+```
+
+즉 후보 수가 적은 stage가 rank normalization에서 과도하게 보호받아, 실제로 좋은 후보라서가 아니라 stage-local rank 구조 때문에 선택될 수 있다는 문제다.
+
+따라서 Phase 8의 목적은 다음 질문에 답하는 것이다.
+
+```text
+rank_percentile이 raw보다 더 많이 맞힌 GT는 어떤 source/source_stage에서 온 query 때문인가?
+```
+
+특히 확인할 것:
+
+1. rank-only GT hit가 uniform branch에서 온 우연한 hit인가?
+2. 아니면 WGSM weighted branch 내부의 H1/H2/H3 재분배에서 온 진짜 효과인가?
+3. 높은 IoU threshold에서도 같은 경향이 유지되는가?
+4. rank가 지는 경우 raw-only hit는 어떤 stage에서 나오는가?
+
+---
+
+### Experimental Setup
+
+Phase 7의 50-image 결과에서 rank와 raw의 win/loss가 큰 대표 이미지 8개를 선택했다.
+
+Rank wins over raw:
+
+```text
+000000005037
+000000001268
+000000003553
+000000004795
+```
+
+Rank losses against raw:
+
+```text
+000000001584
+000000002157
+000000002006
+000000000139
+```
+
+비교 variant:
+
+```text
+Hybrid-M32-raw
+Hybrid-M32-rank_percentile
+```
+
+Phase 8을 위해 `evaluate_budget_controller_with_sam.py`의 `smoke_report.json`에 per-query provenance를 추가했다.
+
+추가된 필드:
+
+```json
+{
+  "query_order_contract": "final_queries[i] corresponds to masks.npz points[i], masks[i], and scores[i] before postprocess; PostprocessResult.kept_indices are indices into this list.",
+  "final_queries": [
+    {
+      "query_index": 0,
+      "x": 0.0,
+      "y": 0.0,
+      "source": "weighted | uniform | backfill",
+      "source_stage": "H1 | H2 | H3 | null",
+      "region_id": "...",
+      "quality": 0.0,
+      "metadata": {}
+    }
+  ]
+}
+```
+
+중요한 index contract:
+
+```text
+final_queries[i]
+== masks.npz["points"][i]
+== masks.npz["masks"][i]
+== masks.npz["scores"][i]
+```
+
+따라서 postprocess의 `kept_indices`와 GT-hit pred index를 `final_queries[index]`로 직접 연결할 수 있다.
+
+Phase 8 run:
+
+```text
+WGSM/SAM evaluation/phase8_rank_vs_raw_provenance/rank_vs_raw_8img_with_query_provenance_v2/
+```
+
+분석 script:
+
+```text
+WGSM/evaluate_rank_vs_raw_provenance.py
+```
+
+결과 저장 위치:
+
+```text
+WGSM/SAM evaluation/phase8_rank_vs_raw_provenance/rank_vs_raw_8img_analysis/
+```
+
+생성 파일:
+
+```text
+rank_vs_raw_gt_hit_summary.csv
+rank_vs_raw_hit_provenance.csv
+rank_vs_raw_hit_provenance_summary_by_stage.csv
+rank_vs_raw_hit_details.json
+```
+
+---
+
+### Method
+
+각 image/GT instance에 대해 raw와 rank 각각에서 postprocess 후 pred mask 중 best IoU mask를 찾았다.
+
+그 후 threshold별로 다음 네 그룹을 정의했다.
+
+```text
+rank_only:    rank는 hit, raw는 miss
+raw_only:     raw는 hit, rank는 miss
+shared:       둘 다 hit
+both_missed:  둘 다 miss
+```
+
+분석 threshold:
+
+```text
+IoU >= 0.50
+IoU >= 0.75
+```
+
+각 hit mask에 대해 다음 provenance를 기록했다.
+
+```text
+source
+source_stage
+stage_or_source
+region_id
+quality
+jitter_role
+stage_pool_size
+GT size bucket
+```
+
+---
+
+### GT Hit Summary
+
+IoU ≥ 0.50 기준:
+
+| Image | GT count | raw hits | rank hits | rank-only | raw-only | shared | missed |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 5037 | 4 | 2 | 4 | 2 | 0 | 2 | 0 |
+| 1268 | 3 | 1 | 2 | 1 | 0 | 1 | 1 |
+| 3553 | 5 | 2 | 3 | 1 | 0 | 2 | 2 |
+| 4795 | 5 | 4 | 4 | 0 | 0 | 4 | 1 |
+| 1584 | 9 | 4 | 3 | 0 | 1 | 3 | 5 |
+| 2157 | 162 | 28 | 24 | 0 | 4 | 24 | 134 |
+| 2006 | 13 | 7 | 6 | 0 | 1 | 6 | 6 |
+| 139 | 18 | 10 | 10 | 0 | 0 | 10 | 8 |
+
+IoU ≥ 0.75 기준:
+
+| Image | GT count | raw hits | rank hits | rank-only | raw-only | shared | missed |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 5037 | 4 | 2 | 3 | 1 | 0 | 2 | 1 |
+| 1268 | 3 | 1 | 2 | 1 | 0 | 1 | 1 |
+| 3553 | 5 | 2 | 3 | 1 | 0 | 2 | 2 |
+| 4795 | 5 | 2 | 3 | 1 | 0 | 2 | 2 |
+| 1584 | 9 | 3 | 3 | 0 | 0 | 3 | 6 |
+| 2157 | 162 | 25 | 19 | 0 | 6 | 19 | 137 |
+| 2006 | 13 | 5 | 5 | 0 | 0 | 5 | 8 |
+| 139 | 18 | 8 | 8 | 0 | 0 | 8 | 10 |
+
+요약:
+
+| Threshold | rank-only | raw-only | shared |
+|---:|---:|---:|---:|
+| IoU ≥ 0.50 | 4 | 6 | 52 |
+| IoU ≥ 0.75 | 4 | 6 | 42 |
+
+이 8개 이미지는 rank win/loss를 의도적으로 섞은 subset이므로, raw-only가 더 많다고 해서 Phase 7 평균 결과와 모순되는 것은 아니다.
+여기서 중요한 것은 rank-only hit가 어떤 provenance에서 나왔는지다.
+
+---
+
+### Provenance of Rank-Only Hits
+
+IoU ≥ 0.50 기준 rank-only hit:
+
+| source | count |
+|---|---:|
+| weighted | 4 |
+| uniform | 0 |
+
+Stage distribution:
+
+| source_stage | count |
+|---|---:|
+| H1 | 2 |
+| H2 | 1 |
+| H3 | 1 |
+
+GT size:
+
+| GT size | count |
+|---|---:|
+| small | 3 |
+| medium | 1 |
+| large | 0 |
+
+Jitter role:
+
+| jitter_role | count |
+|---|---:|
+| jit_seed | 3 |
+| jit_copy | 1 |
+
+IoU ≥ 0.75 기준 rank-only hit:
+
+| source | count |
+|---|---:|
+| weighted | 4 |
+| uniform | 0 |
+
+Stage distribution:
+
+| source_stage | count |
+|---|---:|
+| H1 | 3 |
+| H2 | 1 |
+| H3 | 0 |
+
+GT size:
+
+| GT size | count |
+|---|---:|
+| small | 2 |
+| medium | 1 |
+| large | 1 |
+
+중요한 결론:
+
+```text
+rank-only hit는 uniform branch에서 온 것이 아니라 전부 WGSM weighted branch에서 나왔다.
+```
+
+그리고 높은 IoU 기준에서는 rank-only hit가 H3가 아니라 H1/H2에 집중되었다.
+
+```text
+IoU ≥ 0.75 rank-only:
+H1 = 3
+H2 = 1
+H3 = 0
+```
+
+이는 rank_percentile이 단순히 uniform safety net 덕분에 이긴 것이 아니라, weighted branch 내부에서 H1/H2 후보를 실제 GT-hit query로 살려낸다는 증거다.
+
+---
+
+### Provenance of Raw-Only Hits
+
+IoU ≥ 0.50 기준 raw-only hit:
+
+| source_stage/source | count |
+|---|---:|
+| H1 | 2 |
+| H3 | 3 |
+| uniform | 1 |
+
+GT size:
+
+| GT size | count |
+|---|---:|
+| small | 5 |
+| medium | 1 |
+
+IoU ≥ 0.75 기준 raw-only hit:
+
+| source_stage/source | count |
+|---|---:|
+| H1 | 1 |
+| H2 | 2 |
+| H3 | 2 |
+| uniform | 1 |
+
+GT size:
+
+| GT size | count |
+|---|---:|
+| small | 4 |
+| medium | 2 |
+
+해석:
+
+- raw-only hit도 완전히 H3만으로 구성되지는 않는다.
+- 하지만 IoU ≥ 0.50 기준에서는 H3가 가장 큰 비중을 차지한다.
+- dense scene인 `000000002157`에서 raw-only가 많이 발생했다.
+
+이는 raw의 H3-biased selection이 일부 dense/complex scene에서는 여전히 유리할 수 있음을 보여준다.
+
+---
+
+### Shared Hit Provenance
+
+IoU ≥ 0.50 shared hits:
+
+| Query view | uniform | weighted |
+|---|---:|---:|
+| rank query | 24 | 28 |
+| raw query | 26 | 26 |
+
+Shared hit에서 uniform branch의 기여가 매우 크다.
+
+이는 다음을 의미한다.
+
+```text
+Hybrid 구조에서 uniform branch는 여전히 중요한 safety net이다.
+```
+
+Weighted shared hit의 stage 분포:
+
+| Query view | H1 | H2 | H3 |
+|---|---:|---:|---:|
+| rank query | 4 | 8 | 16 |
+| raw query | 3 | 5 | 18 |
+
+rank_percentile은 shared hit에서도 H2 비중을 늘리고 H3 비중을 줄이는 경향을 보인다.
+
+---
+
+### Representative Rank-Only Examples
+
+#### `000000005037`
+
+Rank-only hit 1:
+
+```text
+GT size: medium
+IoU: 0.9489
+source: weighted
+source_stage: H2
+jitter_role: jit_seed
+stage_pool_size: 4
+```
+
+Rank-only hit 2:
+
+```text
+GT size: small
+IoU: 0.6818
+source: weighted
+source_stage: H3
+jitter_role: jit_seed
+stage_pool_size: 5
+```
+
+특히 H2 seed가 medium GT를 IoU 0.9489로 맞힌 사례는 rank_percentile의 긍정적 메커니즘을 잘 보여준다.
+
+#### `000000001268`
+
+Rank-only hit:
+
+```text
+GT size: small
+IoU: 0.8584
+source: weighted
+source_stage: H1
+jitter_role: jit_seed
+stage_pool_size: 6
+```
+
+#### `000000003553`
+
+Rank-only hit:
+
+```text
+GT size: small
+IoU: 0.8856
+source: weighted
+source_stage: H1
+jitter_role: jit_copy
+stage_pool_size: 14
+```
+
+이 사례는 jitter copy가 단순한 중복이 아니라 실제 small GT hit에 기여할 수 있음을 보여준다.
+
+---
+
+### Interpretation
+
+Phase 8 provenance 결과는 Phase 7의 rank_percentile 우위를 메커니즘 측면에서 일부 설명한다.
+
+핵심 결론:
+
+```text
+rank_percentile의 추가 GT hit는 uniform branch의 우연한 hit가 아니라, WGSM weighted branch 내부의 stage 재분배에서 발생했다.
+```
+
+더 구체적으로:
+
+1. rank-only hit는 모두 weighted branch에서 나왔다.
+2. IoU ≥ 0.75 기준 rank-only hit는 H1/H2에서만 나왔다.
+3. rank_percentile은 H3 dominance를 줄이고, raw quality scale에서 눌릴 수 있던 H1/H2 후보를 실제 GT-hit query로 살려낸다.
+4. shared hit에서도 rank는 raw보다 H2 비중이 높고 H3 비중이 낮다.
+5. raw-only hit도 존재하며, 특히 dense scene에서는 raw/H3-biased selection이 여전히 유리할 수 있다.
+
+따라서 현재 해석은 다음과 같다.
+
+```text
+Stage-wise rank percentile normalization is not merely a score calibration artifact.
+It changes the provenance of successful GT hits by allowing useful H1/H2 candidates to survive selection.
+```
+
+하지만 다음 caveat도 유지해야 한다.
+
+```text
+H2 sparse-stage bonus is still unresolved.
+```
+
+즉 rank_percentile이 경험적으로 좋은 결과를 내고, 실제 H1/H2 hit를 늘리는 증거도 있지만, 이게 완전히 잘 정규화된 stage calibration이라는 뜻은 아니다.
+더 큰 subset에서 source-stage별 GT hit 통계를 다시 확인해야 한다.
+
+---
+
+### Updated Decision After Phase 8
+
+Phase 7 이후 결정:
+
+```text
+Main empirical candidate = Hybrid-M32-rank_percentile
+Main diagnostic candidate = Hybrid-M32-raw
+```
+
+Phase 8 결과는 이 결정을 강화한다.
+
+이유:
+
+1. rank-only hit가 모두 weighted branch에서 나왔다.
+2. 높은 IoU 기준 rank-only hit는 H1/H2 중심이었다.
+3. rank가 이긴 대표 이미지에서 추가 GT hit가 실제로 존재했다.
+4. rank의 이득이 단순히 uniform branch나 postprocess 우연으로 설명되지 않는다.
+
+따라서 현재 main empirical candidate는 계속:
+
+```text
+Hybrid-M32-rank_percentile
+```
+
+로 둔다.
+
+다만 최종 후보 확정 전에는 다음 분석이 필요하다.
+
+```text
+48-image 전체 provenance 분석
+size-stratified recall over 48 images
+rank win/loss overlay visualization
+```
+
+---
+
+### Next Step
+
+다음 우선순위:
+
+1. Phase 8 대표 win/loss overlay 생성
+
+```text
+GT / raw / rank
+hit point 표시
+rank-only와 raw-only를 색으로 구분
+```
+
+2. 48-image 전체 size-stratified recall 계산
+3. 48-image 전체 provenance 재실행 여부 결정
+
+현재는 8-image 대표 subset만으로도 rank_percentile의 메커니즘을 설명할 수 있는 초기 근거가 확보되었다.
+
+---
+
+### Additional Phase 8 Interpretation — Macro vs Micro Aggregation Caveat
+
+Phase 8의 8-image 대표 subset을 해석하면서 중요한 방법론적 이슈가 발견되었다.
+
+IoU ≥ 0.50 기준 이미지별 recall은 다음과 같다.
+
+| Image | GT count | raw recall | rank recall | Winner |
+|---:|---:|---:|---:|---|
+| 5037 | 4 | 0.500 | 1.000 | rank |
+| 1268 | 3 | 0.333 | 0.667 | rank |
+| 3553 | 5 | 0.400 | 0.600 | rank |
+| 4795 | 5 | 0.800 | 0.800 | tie |
+| 1584 | 9 | 0.444 | 0.333 | raw |
+| 2157 | 162 | 0.173 | 0.148 | raw |
+| 2006 | 13 | 0.538 | 0.462 | raw |
+| 139 | 18 | 0.556 | 0.556 | tie |
+
+이 subset을 단순히 모든 GT instance로 풀링해서 micro-average를 내면 다음과 같다.
+
+```text
+raw_hit  = 58
+rank_hit = 56
+```
+
+즉 micro-average 기준에서는 raw가 더 좋아 보인다.
+
+하지만 이는 `000000002157.jpg` 하나가 GT 162개를 갖고 있기 때문이다.
+나머지 7장 GT 합계가 57개인데, 2157 한 장이 그보다 훨씬 많은 GT를 가진다.
+따라서 이 이미지 하나가 전체 micro-average를 지배한다.
+
+이미지 단위 macro-average를 내면 결론은 반대로 바뀐다.
+
+```text
+raw recall macro-average  = 0.468
+rank recall macro-average = 0.571
+difference = +0.103
+```
+
+중요한 방법론적 결론:
+
+```text
+LVIS-style dense annotation에서는 GT-pooled micro-average와 image-level macro-average를 반드시 함께 보고해야 한다.
+```
+
+그렇지 않으면 GT가 극단적으로 많은 이미지 한 장이 전체 결론을 좌우할 수 있다.
+
+앞으로 LVIS recall을 보고할 때는 다음을 함께 기록한다.
+
+1. micro-average: 모든 GT instance를 동일 가중치로 풀링
+2. macro-average: 이미지별 recall을 먼저 계산한 뒤 이미지 평균
+3. image-level GT count distribution
+4. dense-scene subset 성능
+
+이 caveat는 특히 LVIS에서 중요하다.
+LVIS는 COCO보다 더 촘촘한 part-level/long-tail annotation을 포함하기 때문에, 이미지 하나에 GT instance가 매우 많이 들어갈 수 있다.
+
+---
+
+### Additional Phase 8 Interpretation — Cost of Stage Rebalancing
+
+Phase 8 provenance 분석은 `rank_percentile`의 장점뿐 아니라 비용도 보여준다.
+
+IoU ≥ 0.50 기준:
+
+| Hit type | Count | Stage/source distribution |
+|---|---:|---|
+| rank-only | 4 | H1×2, H2×1, H3×1 |
+| raw-only | 6 | uniform×1, H1×2, H3×3 |
+
+rank-only hit는 모두 weighted branch에서 왔고, H1/H2/H3로 분산되어 있다.
+이는 rank_percentile이 raw quality scale에서 눌릴 수 있던 H1/H2 후보를 실제 GT-hit query로 살려낸다는 긍정적 증거다.
+
+하지만 raw-only hit 중 절반은 H3에서 나왔다.
+
+```text
+raw-only @0.50:
+H3 = 3 / 6
+```
+
+즉 rank_percentile이 raw보다 놓치는 GT 중 상당수는 H3의 dense/grid-style 후보가 필요한 경우였다.
+이는 이전 Budget Controller 분석에서 제기했던 다음 가설과 연결된다.
+
+```text
+H2 sparse-stage bonus:
+rank_percentile이 후보 수가 적은 H1/H2를 보호하는 대신,
+일부 H3 후보를 밀어내는 trade-off를 만든다.
+```
+
+이번 Phase 8은 이 trade-off가 실제 SAM/LVIS recall에서도 나타난다는 첫 직접 증거다.
+
+---
+
+### Shared GT Hit Stage Reassignment
+
+같은 52개 shared GT hit에 대해서도 raw와 rank가 사용하는 query provenance가 다르다.
+
+IoU ≥ 0.50 shared hits:
+
+| Stage/source | raw query | rank query |
+|---|---:|---:|
+| uniform | 26 | 24 |
+| H1 | 3 | 4 |
+| H2 | 5 | 8 |
+| H3 | 18 | 16 |
+
+즉 같은 GT를 맞힌 경우에도 rank_percentile은 contribution을 H3/uniform에서 H1/H2 쪽으로 옮긴다.
+
+이 패턴은 다음을 의미한다.
+
+```text
+rank_percentile은 단순히 몇 개 query만 우연히 바꾸는 것이 아니라,
+성공한 GT hit의 stage provenance 자체를 구조적으로 재분배한다.
+```
+
+이는 50-image 결과에서 rank_percentile이 `R@0.75`와 `mean R@[.50:.95]`에서 가장 좋았던 이유를 설명하는 한 가지 메커니즘일 수 있다.
+
+---
+
+### Representative Extreme Case — `000000005037`
+
+`000000005037.jpg`는 Phase 8에서 rank_percentile의 장점이 가장 극적으로 드러난 사례다.
+
+IoU ≥ 0.50 기준:
+
+```text
+raw recall  = 0.50
+rank recall = 1.00
+```
+
+두 rank-only GT를 자세히 보면 다음과 같다.
+
+| GT | GT size | raw best IoU | raw best stage | rank best IoU | rank best stage |
+|---:|---|---:|---|---:|---|
+| #0 | medium | 0.008 | uniform | 0.949 | H2 |
+| #1 | small | 0.001 | uniform | 0.682 | H3 |
+
+raw는 이 두 GT 근처에 유효한 weighted 후보를 배치하지 못했다.
+그 결과 raw의 best query는 우연히 근처를 지나던 uniform point였고, IoU는 사실상 miss에 가까웠다.
+
+반면 rank_percentile은:
+
+```text
+GT #0: H2 seed로 IoU 0.949
+GT #1: H3 seed로 IoU 0.682
+```
+
+를 달성했다.
+
+이 사례는 rank_percentile이 단순히 score scale을 보기 좋게 바꾼 것이 아니라, 실제 missed GT를 weighted query로 회복할 수 있음을 보여준다.
+
+---
+
+### Refined Phase 8 Conclusion
+
+Phase 8의 refined conclusion은 다음과 같다.
+
+```text
+Macro-average 기준으로는 rank_percentile이 raw보다 뚜렷하게 우세하다.
+하지만 micro-average 기준에서는 GT가 극단적으로 많은 dense image가 결과를 뒤집을 수 있다.
+```
+
+또한:
+
+```text
+rank_percentile은 H1/H2 후보를 살려 rank-only GT hit를 만들지만,
+그 대가로 H3 후보가 필요한 일부 GT를 놓칠 수 있다.
+```
+
+따라서 `rank_percentile`은 “무조건 우월한 설정”이라기보다 다음 trade-off를 가진다.
+
+| Benefit | Cost |
+|---|---|
+| H1/H2 후보를 살려 small/medium GT hit를 추가 | 일부 H3 dense/grid 후보를 희생 |
+| 높은 IoU 기준에서 H1/H2 rank-only hit 발생 | dense scene에서 raw/H3가 더 유리할 수 있음 |
+| 50-image macro-like 평균에서 best variant | GT-pooled micro 집계에서는 dense image 영향이 큼 |
+
+현재 결론:
+
+```text
+Hybrid-M32-rank_percentile remains the main empirical candidate,
+but future reporting must include macro/micro distinction and dense-scene analysis.
+```
+
+---
+
+### Phase 8 Overlay Visualization
+
+Rank-vs-raw provenance를 수치뿐 아니라 실제 이미지로 확인하기 위해 8개 대표 이미지에 대해 overlay를 생성했다.
+
+생성 script:
+
+```text
+WGSM/visualize_rank_vs_raw_provenance_overlay.py
+```
+
+실행:
+
+```bash
+python3 visualize_rank_vs_raw_provenance_overlay.py --threshold 0.50
+python3 visualize_rank_vs_raw_provenance_overlay.py --threshold 0.75
+```
+
+결과 저장 위치:
+
+```text
+WGSM/SAM evaluation/phase8_rank_vs_raw_provenance/rank_vs_raw_8img_overlay/
+```
+
+생성 결과:
+
+```text
+8 images × 2 thresholds = 16 PNG files
+overlay_manifest_thr0.50.json
+overlay_manifest_thr0.75.json
+```
+
+Overlay 구성:
+
+```text
+left:   LVIS GT union
+middle: Hybrid-M32-raw postprocessed SAM mask union
+right:  Hybrid-M32-rank_percentile postprocessed SAM mask union
+```
+
+색상:
+
+```text
+red overlay:    LVIS GT union
+green overlay:  postprocessed SAM mask union
+cyan point:     rank-only GT hit
+magenta point:  raw-only GT hit
+yellow point:   shared GT hit
+```
+
+아래 4개 이미지는 Phase 8 해석에 가장 유용한 대표 사례다.
+
+대표 사례를 4개로 고른 이유는 서로 다른 실패/성공 모드를 한 번에 보여주기 때문이다.
+
+| image | GT count | raw hits @0.50 | rank hits @0.50 | 대표 의미 | 핵심 해석 |
+|---:|---:|---:|---:|---|---|
+| `000000005037` | 4 | 2 | 4 | rank_percentile의 가장 강한 positive example | raw가 놓친 small/medium GT를 rank가 weighted H2/H3 query로 회복 |
+| `000000001268` | 3 | 1 | 2 | H1 small-object recovery | rank가 H1 seed를 살려 small GT를 추가 hit |
+| `000000003553` | 5 | 2 | 3 | H1 jitter-copy의 실제 기여 | jitter copy가 단순 중복이 아니라 recall-relevant prompt로 작동 |
+| `000000002157` | 162 | 28 | 24 | dense-scene counterexample | GT가 극단적으로 많은 장면에서는 raw/H3/coverage 성향이 더 유리할 수 있음 |
+
+따라서 이 4장은 단순히 “잘 나온 그림”이 아니라, 현재 방법의 장점과 한계를 동시에 보여주는 diagnostic set으로 볼 수 있다.
+
+---
+
+#### Representative Overlay 1 — `000000005037` Rank Win
+
+![000000005037 rank-vs-raw overlay](<SAM evaluation/phase8_rank_vs_raw_provenance/rank_vs_raw_8img_overlay/000000005037_raw_vs_rank_provenance_thr0.50.png>)
+
+IoU ≥ 0.50:
+
+```text
+GT count = 4
+raw hits = 2
+rank hits = 4
+rank-only = 2
+raw-only = 0
+```
+
+해석:
+
+- 이 이미지는 rank_percentile의 장점이 가장 선명하게 드러나는 positive example이다.
+- raw는 버스 본체/큰 구조는 잘 잡지만, 작은/중간 GT 두 개를 놓쳤다.
+- rank_percentile은 cyan point 2개로 raw가 놓친 GT를 추가로 hit했다.
+- provenance상 rank-only hit는 다음과 같다.
+
+```text
+GT #0 medium: rank IoU 0.949, source_stage = H2, jitter_seed
+GT #1 small:  rank IoU 0.682, source_stage = H3, jitter_seed
+```
+
+특히 GT #0은 raw best IoU가 0.008에 불과했는데, rank에서는 H2 seed가 IoU 0.949로 거의 정확히 잡았다.
+
+이 사례는 다음 주장을 뒷받침한다.
+
+```text
+rank_percentile can recover missed GT instances through weighted WGSM candidates,
+not through accidental uniform coverage.
+```
+
+IoU ≥ 0.75 overlay:
+
+```text
+SAM evaluation/phase8_rank_vs_raw_provenance/rank_vs_raw_8img_overlay/000000005037_raw_vs_rank_provenance_thr0.75.png
+```
+
+---
+
+#### Representative Overlay 2 — `000000001268` H1 Small-Object Recovery
+
+![000000001268 rank-vs-raw overlay](<SAM evaluation/phase8_rank_vs_raw_provenance/rank_vs_raw_8img_overlay/000000001268_raw_vs_rank_provenance_thr0.50.png>)
+
+IoU ≥ 0.50:
+
+```text
+GT count = 3
+raw hits = 1
+rank hits = 2
+rank-only = 1
+raw-only = 0
+```
+
+해석:
+
+- 이 이미지는 강한 역광/수면/다리 구조 때문에 SAM mask union이 넓게 퍼지는 장면이다.
+- raw와 rank가 공유하는 hit는 큰/중간 구조에서 발생한다.
+- rank_percentile은 추가로 작은 GT 하나를 cyan point로 hit했다.
+- provenance:
+
+```text
+GT size = small
+rank IoU = 0.8584
+source = weighted
+source_stage = H1
+jitter_role = jit_seed
+stage_pool_size = 6
+```
+
+즉 rank가 H1 seed를 살려 small GT를 회복한 사례다.
+
+이 사례는 `rank_percentile`이 H2뿐 아니라 H1 후보도 실제 GT hit로 살릴 수 있음을 보여준다.
+
+IoU ≥ 0.75 overlay:
+
+```text
+SAM evaluation/phase8_rank_vs_raw_provenance/rank_vs_raw_8img_overlay/000000001268_raw_vs_rank_provenance_thr0.75.png
+```
+
+---
+
+#### Representative Overlay 3 — `000000003553` H1 Jitter-Copy Small GT Hit
+
+![000000003553 rank-vs-raw overlay](<SAM evaluation/phase8_rank_vs_raw_provenance/rank_vs_raw_8img_overlay/000000003553_raw_vs_rank_provenance_thr0.50.png>)
+
+IoU ≥ 0.50:
+
+```text
+GT count = 5
+raw hits = 2
+rank hits = 3
+rank-only = 1
+raw-only = 0
+```
+
+해석:
+
+- 이 이미지는 skateboard/발/데크 주변의 작은 GT가 중요하다.
+- raw와 rank가 공유하는 hit는 주로 큰 신발/데크 구조에 해당한다.
+- rank_percentile은 cyan point로 raw가 놓친 small GT 하나를 추가로 hit했다.
+- provenance:
+
+```text
+GT size = small
+rank IoU = 0.8856
+source = weighted
+source_stage = H1
+jitter_role = jit_copy
+stage_pool_size = 14
+```
+
+이 사례는 두 가지 점에서 중요하다.
+
+1. rank-only gain이 H1에서 발생했다.
+2. jitter copy가 단순 중복이 아니라 실제 small GT hit에 기여했다.
+
+즉 앞서 Jitter 단계에서 우려했던 “jitter copy가 dedup/postprocess에서 의미 없이 사라지는가?”라는 문제와 달리, 일부 사례에서는 jitter copy가 실제 recall에 기여한다.
+
+IoU ≥ 0.75 overlay:
+
+```text
+SAM evaluation/phase8_rank_vs_raw_provenance/rank_vs_raw_8img_overlay/000000003553_raw_vs_rank_provenance_thr0.75.png
+```
+
+---
+
+#### Representative Overlay 4 — `000000002157` Dense Scene Raw Win
+
+![000000002157 rank-vs-raw overlay](<SAM evaluation/phase8_rank_vs_raw_provenance/rank_vs_raw_8img_overlay/000000002157_raw_vs_rank_provenance_thr0.50.png>)
+
+IoU ≥ 0.50:
+
+```text
+GT count = 162
+raw hits = 28
+rank hits = 24
+rank-only = 0
+raw-only = 4
+shared = 24
+missed = 134
+```
+
+해석:
+
+- 이 이미지는 Phase 8의 가장 좋은 dense-scene counterexample이다.
+- LVIS GT union을 보면 케이크, 포도알, 접시, 잔, 음식 조각 등 매우 많은 작은/부분 객체가 라벨링되어 있다.
+- GT count가 162개로 극단적으로 많다.
+- rank_percentile은 rank-only hit를 만들지 못했고, raw는 magenta point 4개로 raw-only GT를 추가로 맞혔다.
+- 이 장면에서는 H1/H2 재분배보다 raw/H3 또는 broader coverage 성향이 더 유리하게 작동한 것으로 보인다.
+
+이 사례는 다음 caveat를 시각적으로 보여준다.
+
+```text
+rank_percentile improves many object-centric cases,
+but dense multi-instance scenes can still favor raw/H3-biased or more coverage-preserving selection.
+```
+
+또한 이 이미지는 macro/micro aggregation caveat의 대표 예시다.
+
+```text
+2157 alone has 162 GT instances.
+This single image can dominate GT-pooled micro-average.
+```
+
+따라서 LVIS metric 보고 시 이미지별 macro-average와 GT-pooled micro-average를 반드시 함께 보고해야 한다.
+
+IoU ≥ 0.75 overlay:
+
+```text
+SAM evaluation/phase8_rank_vs_raw_provenance/rank_vs_raw_8img_overlay/000000002157_raw_vs_rank_provenance_thr0.75.png
+```
+
+---
+
+### Overlay-Based Interpretation
+
+Overlay 시각화는 Phase 8의 수치적 provenance 분석을 다음과 같이 보강한다.
+
+1. `000000005037`, `000000001268`, `000000003553`에서는 rank-only cyan point가 실제 GT 물체 위에 놓여 있으며, 수치상 provenance도 H1/H2/H3 weighted 후보로 확인된다.
+2. rank-only gain은 uniform branch의 우연한 hit가 아니라, weighted branch 내부 stage selection 변화에서 나온다.
+3. `000000003553`은 H1 jitter-copy가 실제 small GT hit에 기여하는 사례로, Jitter가 단순 augmentation이 아니라 recall-relevant prompt를 만들 수 있음을 보여준다.
+4. `000000002157`은 dense scene에서 raw가 여전히 유리할 수 있음을 보여주는 좋은 counterexample이다.
+5. 따라서 rank_percentile은 현재 main empirical candidate로 유지하되, dense-scene coverage와 H3 후보 희생 문제는 limitation으로 남겨야 한다.
+
+최종적으로 Phase 8 overlay는 다음 결론을 시각적으로 뒷받침한다.
+
+```text
+rank_percentile의 이득은 실제 객체 위치에 놓인 weighted H1/H2/H3 query에서 나오지만,
+dense multi-instance scene에서는 raw/H3/coverage 쪽이 더 유리할 수 있다.
+```
