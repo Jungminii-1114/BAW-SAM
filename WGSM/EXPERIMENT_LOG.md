@@ -2707,3 +2707,196 @@ Hybrid-M32-raw-u0.75
 ```
 
 다음 단계에서는 이 trade-off가 더 큰 subset에서도 유지되는지 보거나, dense-small-instance subset을 별도로 정의해 `raw/u0.75/rank`의 차이를 더 정밀하게 분석할 수 있다.
+
+---
+
+## Phase 11 — Dense-Small-Instance Subset Analysis
+
+### Purpose
+
+Phase 10에서 다음 trade-off가 확인되었다.
+
+```text
+Hybrid-M32-raw-u0.75        -> coverage-heavy / R50-oriented candidate
+Hybrid-M32-rank_percentile  -> high-IoU / cleaner-selection candidate
+```
+
+하지만 Phase 8부터 반복적으로 드러난 중요한 caveat가 있다.
+
+```text
+Dense LVIS images with many small GT instances can dominate micro averages.
+```
+
+따라서 Phase 11의 목적은 100-image Phase 10 결과에서 dense-small-heavy image만 따로 뽑아, 이 regime에서는 어떤 variant가 실제로 강한지 확인하는 것이다.
+
+핵심 질문:
+
+1. small GT가 많이 몰린 이미지에서는 `rank_percentile`이 여전히 유리한가?
+2. 아니면 `u0.75`/`UniformOnly`처럼 coverage-heavy variant가 더 유리한가?
+3. dense-small scene은 현재 WGSM/rank 설계의 limitation으로 기록해야 하는가?
+
+---
+
+### Experimental Setup
+
+분석 script:
+
+```text
+WGSM/analyze_dense_small_subset.py
+```
+
+입력:
+
+```text
+WGSM/SAM evaluation/phase10_lvis_100img/run_100img_4variant_v1/lvis_metrics/lvis_gt_metric_by_case.csv
+WGSM/SAM evaluation/phase10_lvis_100img/run_100img_4variant_v1/lvis_metrics/lvis_gt_metric_by_case_size.csv
+```
+
+SAM은 다시 실행하지 않았다.
+Phase 10에서 이미 계산된 overall/size-stratified metric CSV를 재사용했다.
+
+Dense-small subset 기준:
+
+```text
+small_gt_count >= 20
+```
+
+여기서 `small_gt_count`는 `UniformOnly-128`의 `size == small` row에서 가져온다.
+GT count는 variant와 무관하므로 reference variant는 subset 정의용으로만 사용된다.
+
+실행:
+
+```bash
+python3 analyze_dense_small_subset.py \
+  --run-dir "SAM evaluation/phase10_lvis_100img/run_100img_4variant_v1" \
+  --small-gt-threshold 20
+```
+
+출력:
+
+```text
+WGSM/SAM evaluation/phase10_lvis_100img/run_100img_4variant_v1/lvis_metrics/dense_small_subset_images_smallgte20.json
+WGSM/SAM evaluation/phase10_lvis_100img/run_100img_4variant_v1/lvis_metrics/dense_small_subset_by_case_smallgte20.csv
+WGSM/SAM evaluation/phase10_lvis_100img/run_100img_4variant_v1/lvis_metrics/dense_small_subset_by_case_size_smallgte20.csv
+WGSM/SAM evaluation/phase10_lvis_100img/run_100img_4variant_v1/lvis_metrics/dense_small_subset_by_variant_smallgte20.csv
+WGSM/SAM evaluation/phase10_lvis_100img/run_100img_4variant_v1/lvis_metrics/dense_small_subset_by_variant_size_smallgte20.csv
+```
+
+---
+
+### Dense-Small Subset
+
+`small_gt_count >= 20` 기준으로 7개 이미지가 선택되었다.
+
+| image | small GT count |
+|---:|---:|
+| `000000002157` | 139 |
+| `000000000632` | 68 |
+| `000000001000` | 47 |
+| `000000002299` | 41 |
+| `000000007991` | 35 |
+| `000000009772` | 25 |
+| `000000002685` | 21 |
+
+이 subset은 총 GT 491개를 포함한다.
+그중 small GT만 376개다.
+즉 이 subset은 일반적인 LVIS image subset이라기보다, small/dense-instance stress test에 가깝다.
+
+---
+
+### Overall Results on Dense-Small Subset
+
+| variant | n images | GT sum | R50 macro | R75 macro | mR macro | R50 micro | R75 micro |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid-M32-rank_percentile | 7 | 491 | 0.2324 | 0.1415 | 0.1449 | 0.2037 | 0.1324 |
+| Hybrid-M32-raw | 7 | 491 | 0.2450 | 0.1490 | 0.1539 | 0.2179 | 0.1466 |
+| Hybrid-M32-raw-u0.75 | 7 | 491 | 0.2413 | 0.1532 | 0.1559 | 0.2200 | 0.1487 |
+| UniformOnly-128 | 7 | 491 | 0.2512 | 0.1580 | 0.1633 | 0.2200 | 0.1446 |
+
+Dense-small-heavy 전체 subset에서는 `Hybrid-M32-rank_percentile`이 best가 아니다.
+
+Metric별 best:
+
+```text
+R50 macro best: UniformOnly-128
+R75 macro best: UniformOnly-128
+mR macro best:  UniformOnly-128
+
+R50 micro best: UniformOnly-128 / Hybrid-M32-raw-u0.75 tie
+R75 micro best: Hybrid-M32-raw-u0.75
+```
+
+이는 dense-small-heavy regime에서는 object-aware precision보다 coverage가 더 중요해질 수 있음을 보여준다.
+
+---
+
+### Small-GT-Only Results inside Dense-Small Subset
+
+| variant | small GT sum | R50 macro | R75 macro | mR macro | R50 micro | R75 micro |
+|---|---:|---:|---:|---:|---:|---:|
+| Hybrid-M32-rank_percentile | 376 | 0.1144 | 0.0563 | 0.0627 | 0.0771 | 0.0452 |
+| Hybrid-M32-raw | 376 | 0.1232 | 0.0587 | 0.0667 | 0.0904 | 0.0559 |
+| Hybrid-M32-raw-u0.75 | 376 | 0.1086 | 0.0526 | 0.0617 | 0.0798 | 0.0452 |
+| UniformOnly-128 | 376 | 0.1077 | 0.0652 | 0.0639 | 0.0771 | 0.0479 |
+
+Small GT만 따로 봐도 `rank_percentile`의 우위는 나타나지 않는다.
+오히려 raw가 micro 기준에서 가장 높고, UniformOnly가 R75 macro에서 가장 높다.
+
+이 결과는 다음 해석을 강화한다.
+
+```text
+Dense-small-heavy scenes are not where rank_percentile shines.
+They are closer to a coverage stress test.
+```
+
+---
+
+### Phase 11 Interpretation
+
+Phase 11은 Phase 10의 `Coverage vs Precision` 결론을 더 날카롭게 만든다.
+
+정리하면:
+
+```text
+Hybrid-M32-rank_percentile:
+  strong in high-IoU / large-object / cleaner-selection regimes
+  weak or non-dominant in dense-small-heavy regimes
+
+Hybrid-M32-raw-u0.75:
+  useful coverage-heavy operating point
+  competitive on dense-small subset, especially micro R50/R75
+
+UniformOnly-128:
+  surprisingly strong in dense-small-heavy subset
+  indicates that broad spatial coverage remains valuable
+
+Hybrid-M32-raw:
+  useful diagnostic baseline
+  sometimes better than rank when H3/raw coverage matters
+```
+
+따라서 dense-small-heavy subset은 `rank_percentile`을 폐기할 이유라기보다, 이 variant의 operating regime을 명확히 구분해주는 limitation analysis로 해석하는 것이 맞다.
+
+현재 가장 정확한 표현:
+
+```text
+rank_percentile is a precision-oriented candidate,
+while u0.75/uniform-like coverage is more robust in dense-small-heavy scenes.
+```
+
+---
+
+### Phase 11 Decision
+
+이 결과를 바탕으로 다음 단계에서는 `rank_percentile`과 `u0.75`를 둘 다 유지한다.
+
+```text
+Primary precision-oriented variant:
+  Hybrid-M32-rank_percentile
+
+Primary coverage-oriented variant:
+  Hybrid-M32-raw-u0.75
+```
+
+Dense-small-heavy subset은 향후 논문/보고서에서 limitation 또는 failure-mode analysis로 포함할 가치가 있다.
+특히 `000000002157`과 `000000000632`는 dense-small failure/counterexample visualization으로 계속 추적할 만하다.
