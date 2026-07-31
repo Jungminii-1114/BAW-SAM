@@ -426,7 +426,6 @@ def run_sam_predict(model, image_path: str, points: np.ndarray) -> tuple[np.ndar
 
     end_time = time.time()
     sam_time = end_time - start_time
-    print(f"SAM Inference Time : {sam_time * 1000:.2f} ms")
 
     if not results:
         raise RuntimeError("SAM returned empty results.")
@@ -881,11 +880,16 @@ def main():
 
     summary_rows = []
 
-    for image in images:
+    total_images = len(images)
+    for image_idx, image in enumerate(images, start=1):
         image_path = os.path.join(img_dir, image)
         image_stem = os.path.splitext(image)[0]
+        image_start = time.time()
+        image_sam_sec = 0.0
+        image_ok_count = 0
+        image_failed_count = 0
 
-        print(f"\n[image] {image}")
+        print(f"[{image_idx:03d}/{total_images:03d}] {image}", flush=True)
 
         pipeline_start = time.time()
         try:
@@ -908,6 +912,12 @@ def main():
                     "error": repr(e),
                     "pipeline_sec": pipeline_sec,
                 })
+            image_sec = time.time() - image_start
+            print(
+                f"[{image_idx:03d}/{total_images:03d}] pipeline_failed | "
+                f"total={image_sec:.2f}s | pipeline={pipeline_sec:.2f}s | error={e!r}",
+                flush=True,
+            )
             continue
 
         for variant in variants:
@@ -943,6 +953,7 @@ def main():
 
                 points = final_queries_to_points(final_queries, prebudget.img_shape)
                 masks, scores, sam_time = run_sam_predict(model, image_path, points)
+                image_sam_sec += sam_time
 
                 report = validate_sam_outputs(
                     final_queries=final_queries,
@@ -1054,7 +1065,19 @@ def main():
                 summary_row.update(score_stats)
 
             summary_rows.append(summary_row)
+            if summary_row["status"] == "ok":
+                image_ok_count += 1
+            else:
+                image_failed_count += 1
             write_summary_csv(summary_rows, summary_csv_path)
+
+        image_sec = time.time() - image_start
+        print(
+            f"[{image_idx:03d}/{total_images:03d}] done | "
+            f"ok={image_ok_count}/{len(variants)} | failed={image_failed_count} | "
+            f"total={image_sec:.2f}s | pipeline={pipeline_sec:.2f}s | sam={image_sam_sec:.2f}s",
+            flush=True,
+        )
 
     write_summary_csv(summary_rows, summary_csv_path)
     print(f"\nSaved summary: {summary_csv_path}")

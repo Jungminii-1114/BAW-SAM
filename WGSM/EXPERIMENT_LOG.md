@@ -3873,3 +3873,512 @@ Dense/medium baseline:
 2. 먼저 score calibration 또는 top-K ranking 개선을 시도한다.
 
 Phase 12E 결과만 보면, 특히 K=10에서 DenseGrid가 강하므로 WGSM proposal의 score ranking/calibration은 향후 개선 대상이다.
+
+---
+
+## Phase 13A — VLM Labeling Smoke Input Preparation
+
+### Purpose
+
+이 단계는 Seher/SAM-OED의 Qwen VLM labeling pipeline으로 넘어가기 전, WGSM/SAM proposal JSON에서 작고 균형 잡힌 smoke-test 입력을 만들기 위해 수행했다.
+
+확인하고자 한 것:
+
+1. Seher `qwen_label_crops.py`가 WGSM-export COCO-style proposal JSON을 받을 수 있는가?
+2. VLM labeling을 바로 full 4111/14310 proposals에 돌리기 전에, 작은 balanced subset으로 안전하게 smoke test할 수 있는가?
+3. DenseGrid와 WGSM variants가 동일한 이미지/동일한 proposal count로 들어가도록 sampling할 수 있는가?
+4. annotation id를 유지해 VLM output을 원본 proposal/provenance와 다시 join할 수 있는가?
+
+---
+
+### Seher Qwen Script Compatibility
+
+확인한 Seher script:
+
+```text
+Seher_code/SAM_OED-main/qwen_label_crops.py
+```
+
+이 script는 COCO-style proposal JSON을 직접 지원한다.
+내부에서 다음 변환을 수행한다.
+
+```text
+COCO annotations
+→ flat predictions
+score → sam_score
+image file_name/height/width embedding
+```
+
+따라서 큰 format adapter는 필요하지 않다.
+다만 VLM smoke test를 위해 작은 balanced subset을 준비하는 별도 script를 추가했다.
+
+---
+
+### Implementation
+
+추가 파일:
+
+```text
+WGSM/prepare_vlm_labeling_subset.py
+```
+
+기능:
+
+```text
+input:  Seher-style full proposal JSON
+output: variant-balanced small COCO-style proposal JSON
+```
+
+기본 설정:
+
+```text
+images: first 5 shared images
+variants:
+  DenseGrid-128
+  Hybrid-M32-rank_percentile
+  Hybrid-M32-rank_percentile-u0.75
+  Hybrid-M32-raw-u0.75
+
+top proposals per variant per image: 5
+total proposals: 5 images × 4 variants × 5 = 100
+```
+
+중요:
+
+```text
+annotation ids are preserved
+```
+
+따라서 Qwen output의 prediction id를 원본 proposal JSON의 annotation id와 다시 join할 수 있다.
+
+---
+
+### Generated Smoke Input
+
+실행:
+
+```bash
+python3 prepare_vlm_labeling_subset.py
+```
+
+출력:
+
+```text
+WGSM/SAM evaluation/phase13_vlm_labeling_smoke/core4_5img_top5_vlm_input.json
+WGSM/SAM evaluation/phase13_vlm_labeling_smoke/core4_5img_top5_vlm_input.summary.json
+```
+
+결과:
+
+```text
+images = 5
+annotations = 100
+```
+
+선택된 image ids:
+
+```text
+139, 285, 632, 724, 776
+```
+
+Variant distribution:
+
+| variant | proposals |
+|---|---:|
+| DenseGrid-128 | 25 |
+| Hybrid-M32-rank_percentile | 25 |
+| Hybrid-M32-rank_percentile-u0.75 | 25 |
+| Hybrid-M32-raw-u0.75 | 25 |
+
+---
+
+### Recommended Qwen Smoke Command
+
+Qwen labeling은 GPU/model-cache 환경에 의존하므로 cvml06 terminal에서 실행한다.
+
+권장 smoke command:
+
+```bash
+cd /mnt/nvme1/Jungmin/Seher_code/SAM_OED-main
+
+python3 qwen_label_crops.py \
+  --input "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/phase13_vlm_labeling_smoke/core4_5img_top5_vlm_input.json" \
+  --img-dir "/mnt/nvme1/Jungmin/data/val2017" \
+  --output "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/phase13_vlm_labeling_smoke/core4_5img_top5_qwen_redbox_smoke.json" \
+  --model-id "Qwen/Qwen3-VL-4B-Instruct" \
+  --batch-size 8 \
+  --max-images 5 \
+  --red-box \
+  --red-box-expand 0.03 \
+  --run-name "wgsm_core4_5img_top5_redbox_smoke"
+```
+
+이 smoke test에서 확인할 것:
+
+1. Qwen model이 정상 load되는가?
+2. 100 proposals가 끝까지 labeling되는가?
+3. output JSON의 `predictions`에 `vlm_label`, `vlm_score`가 들어가는가?
+4. variant별 unknown rate가 크게 다른가?
+5. DenseGrid vs WGSM proposal의 label 품질 차이가 육안으로 보이는가?
+
+---
+
+### Phase 13A Decision
+
+이 단계에서는 VLM labeling을 full scale로 돌리지 않는다.
+먼저 100-proposal balanced smoke로 pipeline/schema/model/runtime을 확인한다.
+
+Smoke가 통과하면 다음 단계는 다음과 같다.
+
+```text
+Phase 13B:
+  Analyze Qwen smoke output by variant
+  - labeled / unknown counts
+  - label distribution
+  - vlm_score distribution
+  - example visualization
+
+Phase 13C:
+  Expand to filtered conf>=0.90 proposals or top-K per image
+```
+
+---
+
+## Phase 14 — 400-Image Proposal-Stage Stability Evaluation
+
+### Purpose
+
+이 실험은 100-image subset에서 관찰된 proposal-stage 결론이 더 큰 scale에서도 안정적인지 확인하기 위해 설계했다.
+
+100-image 결과에서는 다음과 같은 불안정성이 있었다.
+
+```text
+1. small/medium object ranking이 subset 크기에 따라 흔들림
+2. DenseGrid/Uniform이 medium object에서 매우 강함
+3. rank_percentile-u0.75와 raw-u0.75의 차이가 작음
+4. K=10 proposal ranking에서는 DenseGrid가 강함
+```
+
+따라서 Phase 14의 목표는 다음 질문에 답하는 것이다.
+
+1. 400장에서도 WGSM-u0.75 계열이 DenseGrid/Uniform보다 우세한가?
+2. small/medium/large size별 winner가 안정화되는가?
+3. DenseGrid의 medium-object 강세가 유지되는가?
+4. AR@K에서 K=10 DenseGrid 우위와 K=50/100 WGSM 우위가 유지되는가?
+5. open-ended/VLM 단계로 넘어가기 전에 proposal generator 결론이 충분히 안정적인가?
+
+---
+
+### Experimental Setup
+
+Run directory:
+
+```text
+WGSM/SAM evaluation/phase14_lvis_400img/run_400img_core5_v1/
+```
+
+Variants:
+
+```text
+DenseGrid-128
+UniformOnly-128
+Hybrid-M32-rank_percentile
+Hybrid-M32-raw-u0.75
+Hybrid-M32-rank_percentile-u0.75
+```
+
+SAM run completeness:
+
+```text
+400 images × 5 variants = 2000 masks.npz
+actual masks.npz count = 2000
+```
+
+LVIS evaluable:
+
+```text
+evaluated rows = 1945
+skipped rows   = 55
+389 LVIS-evaluable images × 5 variants = 1945 rows
+```
+
+---
+
+### Overall Mask-IoU Results
+
+| variant | n | pred_after mean | R50 | R75 | mR | dup_before mean |
+|---|---:|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 389 | 34.19 | 0.5620 | 0.4807 | 0.4460 | 846.19 |
+| UniformOnly-128 | 389 | 35.33 | 0.5598 | 0.4781 | 0.4441 | 830.20 |
+| Hybrid-M32-rank_percentile | 389 | 39.38 | 0.5796 | 0.4935 | 0.4589 | 624.41 |
+| Hybrid-M32-rank_percentile-u0.75 | 389 | 39.10 | 0.6001 | 0.5111 | 0.4716 | 707.59 |
+| Hybrid-M32-raw-u0.75 | 389 | 39.11 | 0.6021 | 0.5128 | 0.4734 | 707.59 |
+
+Metric별 winner:
+
+| metric | best variant | value |
+|---|---|---:|
+| R50 | Hybrid-M32-raw-u0.75 | 0.6021 |
+| R75 | Hybrid-M32-raw-u0.75 | 0.5128 |
+| mR | Hybrid-M32-raw-u0.75 | 0.4734 |
+| lowest duplicate before postprocess | Hybrid-M32-rank_percentile | 624.41 |
+
+400-image overall mask-IoU 기준에서는 `Hybrid-M32-raw-u0.75`가 가장 높다.
+`Hybrid-M32-rank_percentile-u0.75`는 매우 근소한 2등이다.
+
+```text
+raw-u0.75 mR  = 0.4734
+rank-u0.75 mR = 0.4716
+difference    = 0.0018
+```
+
+즉 두 u0.75 variant는 거의 같은 operating region에 있으며, 400장 기준으로는 u0.75 계열의 우위가 안정적으로 확인된다.
+
+---
+
+### Size-Stratified Mask-IoU Results
+
+> **Major Finding — Scale-dependent behavior is now much clearer at 400 images.**
+>
+> 100-image 결과에서는 small/medium object ranking이 흔들렸고, DenseGrid/Uniform baseline이 얼마나 강한지 명확히 설명하기 어려웠다.
+> 400-image size-stratified 결과에서는 이 불확실성이 크게 줄었다.
+>
+> 핵심 발견은 다음과 같다.
+>
+> ```text
+> Small objects:
+>   WGSM variants clearly outperform DenseGrid/Uniform.
+>
+> Medium objects:
+>   dense/grid coverage remains extremely competitive.
+>   u0.75 variants only slightly exceed DenseGrid/Uniform in macro metrics.
+>
+> Large objects:
+>   rank-based variants are the most stable and strongest.
+> ```
+>
+> 따라서 WGSM의 장점은 모든 scale에서 동일하게 나타나는 것이 아니라, object scale에 따라 다르게 나타난다.
+> 이 발견은 이후 논문/발표에서 반드시 강조해야 할 핵심 결과다.
+
+#### Small GT
+
+| variant | GT sum | R50 macro | R75 macro | mR macro | R50 micro | R75 micro | mR micro |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 2421 | 0.1767 | 0.1134 | 0.1071 | 0.1136 | 0.0777 | 0.0721 |
+| UniformOnly-128 | 2421 | 0.1592 | 0.1016 | 0.0938 | 0.1053 | 0.0644 | 0.0622 |
+| Hybrid-M32-rank_percentile | 2421 | 0.2457 | 0.1571 | 0.1456 | 0.1619 | 0.1016 | 0.0981 |
+| Hybrid-M32-rank_percentile-u0.75 | 2421 | 0.2433 | 0.1617 | 0.1454 | 0.1594 | 0.1020 | 0.0961 |
+| Hybrid-M32-raw-u0.75 | 2421 | 0.2448 | 0.1610 | 0.1483 | 0.1599 | 0.1033 | 0.0972 |
+
+Small object에서는 WGSM 계열이 DenseGrid/Uniform보다 명확히 강하다.
+
+```text
+small mR macro:
+raw-u0.75 = 0.1483
+rank      = 0.1456
+rank-u0.75 = 0.1454
+DenseGrid = 0.1071
+Uniform   = 0.0938
+```
+
+이는 100-image subset에서 흔들리던 small-object 결론이 400장에서는 안정화되었음을 보여준다.
+
+---
+
+#### Medium GT
+
+| variant | GT sum | R50 macro | R75 macro | mR macro | R50 micro | R75 micro | mR micro |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 1235 | 0.7089 | 0.6046 | 0.5456 | 0.6761 | 0.5538 | 0.5085 |
+| UniformOnly-128 | 1235 | 0.7037 | 0.6082 | 0.5447 | 0.6729 | 0.5571 | 0.5068 |
+| Hybrid-M32-rank_percentile | 1235 | 0.6803 | 0.5757 | 0.5275 | 0.6324 | 0.5206 | 0.4789 |
+| Hybrid-M32-rank_percentile-u0.75 | 1235 | 0.7078 | 0.6052 | 0.5470 | 0.6680 | 0.5490 | 0.5037 |
+| Hybrid-M32-raw-u0.75 | 1235 | 0.7110 | 0.6087 | 0.5485 | 0.6721 | 0.5538 | 0.5060 |
+
+Medium object는 여전히 가장 혼전이다.
+`Hybrid-M32-raw-u0.75`가 macro mR에서 가장 높지만, DenseGrid/Uniform과의 차이는 매우 작다.
+
+```text
+medium mR macro:
+raw-u0.75 = 0.5485
+rank-u0.75 = 0.5470
+DenseGrid = 0.5456
+Uniform = 0.5447
+```
+
+따라서 medium에서는 WGSM가 압도적으로 이긴다고 말하면 안 된다.
+정확한 해석은 다음과 같다.
+
+```text
+Medium objects are already well covered by dense/grid sampling.
+u0.75 variants match or slightly exceed this strong coverage baseline.
+```
+
+---
+
+#### Large GT
+
+| variant | GT sum | R50 macro | R75 macro | mR macro | R50 micro | R75 micro | mR micro |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 499 | 0.9338 | 0.8322 | 0.7818 | 0.9279 | 0.8136 | 0.7611 |
+| UniformOnly-128 | 499 | 0.9283 | 0.8171 | 0.7752 | 0.9259 | 0.7976 | 0.7559 |
+| Hybrid-M32-rank_percentile | 499 | 0.9406 | 0.8420 | 0.7918 | 0.9339 | 0.8156 | 0.7675 |
+| Hybrid-M32-rank_percentile-u0.75 | 499 | 0.9370 | 0.8447 | 0.7887 | 0.9279 | 0.8196 | 0.7679 |
+| Hybrid-M32-raw-u0.75 | 499 | 0.9370 | 0.8438 | 0.7886 | 0.9279 | 0.8176 | 0.7669 |
+
+Large object에서는 rank 계열이 가장 안정적으로 강하다.
+
+```text
+large mR macro:
+rank = 0.7918
+rank-u0.75 = 0.7887
+raw-u0.75 = 0.7886
+DenseGrid = 0.7818
+Uniform = 0.7752
+```
+
+이는 `rank_percentile`이 cleaner/high-IoU/large-object selection에서 여전히 의미 있는 역할을 한다는 증거다.
+
+---
+
+### Seher-Style BBox Proposal Recall@K
+
+400-image proposal export 이후 bbox proposal Recall@K도 계산했다.
+
+Output:
+
+```text
+WGSM/SAM evaluation/phase14_lvis_400img/run_400img_core5_v1/seher_proposal_export/proposal_recall_at_k_core5/
+```
+
+Generated files:
+
+```text
+proposal_recall_by_case_k.csv
+proposal_recall_by_case_k_size.csv
+proposal_recall_by_variant_k.csv
+proposal_recall_by_variant_k_size.csv
+proposal_recall_details.json
+```
+
+#### Overall AR@K
+
+| K | best macro AR | value | note |
+|---:|---|---:|---|
+| 10 | Hybrid-M32-rank_percentile-u0.75 | 0.3137 | DenseGrid still has best R50 macro, but rank-u0.75 wins AR/R75 macro |
+| 25 | Hybrid-M32-raw-u0.75 | 0.4273 | u0.75 starts to dominate |
+| 50 | Hybrid-M32-raw-u0.75 | 0.4716 | clear WGSM-u0.75 advantage |
+| 100 | Hybrid-M32-raw-u0.75 | 0.4782 | strongest overall proposal set |
+
+K=10에서는 100-image 결과와 달리 DenseGrid 완승은 아니다.
+DenseGrid는 R50 macro에서 가장 높지만, macro R75/AR는 `rank-u0.75`가 가장 높다.
+
+K=25/50/100에서는 `Hybrid-M32-raw-u0.75`가 대부분의 overall metric에서 가장 강하다.
+
+K=100:
+
+| variant | R50 macro | R75 macro | AR macro | R50 micro | R75 micro | AR micro |
+|---|---:|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 0.5654 | 0.4541 | 0.4424 | 0.3803 | 0.2958 | 0.2847 |
+| UniformOnly-128 | 0.5652 | 0.4640 | 0.4498 | 0.3776 | 0.2922 | 0.2831 |
+| Hybrid-M32-rank_percentile | 0.5875 | 0.4780 | 0.4675 | 0.3998 | 0.3083 | 0.2982 |
+| Hybrid-M32-rank_percentile-u0.75 | 0.6065 | 0.4923 | 0.4763 | 0.4024 | 0.3122 | 0.2996 |
+| Hybrid-M32-raw-u0.75 | 0.6082 | 0.4955 | 0.4782 | 0.4031 | 0.3141 | 0.3010 |
+
+---
+
+### Size-Stratified AR@K Highlights
+
+AR macro 기준 winner:
+
+| K | small winner | medium winner | large winner |
+|---:|---|---|---|
+| 10 | Hybrid-M32-rank_percentile | Hybrid-M32-rank_percentile-u0.75 | Hybrid-M32-rank_percentile |
+| 25 | Hybrid-M32-rank_percentile | Hybrid-M32-raw-u0.75 | Hybrid-M32-rank_percentile |
+| 50 | Hybrid-M32-rank_percentile | Hybrid-M32-raw-u0.75 | Hybrid-M32-rank_percentile |
+| 100 | Hybrid-M32-raw-u0.75 | Hybrid-M32-raw-u0.75 | Hybrid-M32-rank_percentile |
+
+Size별 해석:
+
+```text
+small:
+  rank_percentile is strongest at K=10/25/50,
+  raw-u0.75 catches up at K=100.
+
+medium:
+  raw-u0.75 is strongest in macro AR@K for K>=25,
+  but UniformOnly remains strong in micro AR.
+
+large:
+  rank_percentile is consistently strongest.
+```
+
+---
+
+### Phase 14 Interpretation
+
+Phase 14는 100-image에서 흔들리던 결론을 상당히 안정화했다.
+
+이 결과는 단순히 “어떤 variant가 1등인가”를 넘어서, WGSM이 어떤 object regime에서 강한지 처음으로 비교적 안정적으로 보여준다.
+특히 400-image scale에서 `small = WGSM advantage`, `medium = dense/grid coverage competitive`, `large = rank advantage`라는 구조가 분리되어 나타난 점이 중요하다.
+
+핵심:
+
+```text
+400-image mask-IoU:
+  raw-u0.75 is the best overall variant.
+
+400-image AR@K:
+  raw-u0.75 is also strongest for K=25/50/100 overall.
+
+Small objects:
+  WGSM variants clearly outperform DenseGrid/Uniform.
+
+Medium objects:
+  dense/grid coverage remains very strong;
+  u0.75 variants are only slightly better in macro metrics.
+
+Large objects:
+  rank_percentile remains the strongest candidate.
+```
+
+따라서 현재 가장 안정적인 operating-point 해석은 다음과 같다.
+
+```text
+Hybrid-M32-raw-u0.75:
+  best overall mask recall and AR@K at 400-image scale.
+
+Hybrid-M32-rank_percentile:
+  best large-object and low-duplicate/cleaner-selection candidate.
+
+Hybrid-M32-rank_percentile-u0.75:
+  strong balanced candidate, but no longer clearly better than raw-u0.75 at 400 images.
+
+DenseGrid-128 / UniformOnly-128:
+  strong medium-object and coverage baselines,
+  but weaker than WGSM on small and large object regimes.
+```
+
+---
+
+### Phase 14 Decision
+
+400-image 결과 기준으로는 `Hybrid-M32-raw-u0.75`를 main overall proposal candidate로 올리는 것이 타당하다.
+
+다만 `rank_percentile`을 폐기해서는 안 된다.
+rank는 다음 역할에서 여전히 중요하다.
+
+```text
+1. large-object proposal quality
+2. cleaner / lower-duplicate selection
+3. high-IoU oriented operating point
+```
+
+다음 단계:
+
+1. dense-small subset on 400-image run
+2. medium-object anomaly analysis
+3. optional VLM smoke only after proposal-stage conclusions are documented
+
+Open-ended/VLM full evaluation은 아직 본 실험으로 확장하지 않는다.
+먼저 proposal-stage 결론을 Phase 14 기준으로 문서화하고, medium/dense-small behavior를 더 명확히 설명한다.
