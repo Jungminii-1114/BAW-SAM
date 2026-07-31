@@ -112,6 +112,12 @@ class VariantSpec:
 
 VARIANTS = [
     VariantSpec(
+        name="DenseGrid-128",
+        uniform_fraction=1.0,
+        max_active_regions=None,
+        stage_quality_normalization="raw",
+    ),
+    VariantSpec(
         name="UniformOnly-128",
         uniform_fraction=1.0,
         max_active_regions=None,
@@ -150,6 +156,12 @@ VARIANTS = [
     VariantSpec(
         name="Hybrid-M32-rank_percentile",
         uniform_fraction=0.5,
+        max_active_regions=32,
+        stage_quality_normalization="rank_percentile",
+    ),
+    VariantSpec(
+        name="Hybrid-M32-rank_percentile-u0.75",
+        uniform_fraction=0.75,
         max_active_regions=32,
         stage_quality_normalization="rank_percentile",
     ),
@@ -243,6 +255,88 @@ def get_variants() -> list[VariantSpec]:
     #         uniform_config=UniformBranchConfig(),
     #     )
     return VARIANTS
+
+def is_dense_grid_variant(variant: VariantSpec) -> bool:
+    return variant.name == "DenseGrid-128"
+
+
+def read_image_shape(image_path: str) -> tuple[int, int]:
+    image = cv2.imread(image_path)
+    if image is None:
+        raise RuntimeError(f"Failed to read image: {image_path}")
+    h, w = image.shape[:2]
+    return h, w
+
+
+def build_dense_grid_queries(img_shape: tuple[int, int], total_budget: int) -> list[FinalQuery]:
+    """Build a pure image-space dense grid baseline with exactly total_budget points.
+
+    For the default 128 budget this uses a 16×8 grid. For other budgets, it
+    chooses a near-aspect-ratio rectangular grid and deterministically truncates
+    to total_budget if the rectangle has a few extra cells.
+
+    Coordinates follow the SAM point convention used everywhere in this file:
+      x = image width/column axis, y = image height/row axis.
+    """
+    h, w = img_shape
+    if total_budget <= 0:
+        return []
+
+    if total_budget == 128:
+        nx, ny = 16, 8
+    else:
+        aspect = w / max(h, 1)
+        ny = max(1, int(round(np.sqrt(total_budget / max(aspect, 1e-6)))))
+        nx = max(1, int(np.ceil(total_budget / ny)))
+
+    xs = np.linspace(0.5 * w / nx, w - 0.5 * w / nx, nx, dtype=np.float32)
+    ys = np.linspace(0.5 * h / ny, h - 0.5 * h / ny, ny, dtype=np.float32)
+    grid_x, grid_y = np.meshgrid(xs, ys)
+    points = np.column_stack([grid_x.ravel(), grid_y.ravel()])[:total_budget]
+
+    metadata = {
+        "baseline": "dense_grid",
+        "grid_nx": int(nx),
+        "grid_ny": int(ny),
+        "total_budget": int(total_budget),
+        "point_order": "row-major meshgrid over image-space cell centers",
+    }
+    return [
+        FinalQuery(
+            x=float(x),
+            y=float(y),
+            source="dense_grid",
+            region_id=None,
+            quality=0.0,
+            source_stage=None,
+            metadata=metadata,
+        )
+        for x, y in points
+    ]
+
+
+def make_dense_grid_diagnostic(total_budget: int, final_count: int) -> BudgetAllocationDiagnostic:
+    """Diagnostic placeholder for a baseline that bypasses BudgetController."""
+    return BudgetAllocationDiagnostic(
+        total_budget=int(total_budget),
+        weighted_budget=0,
+        uniform_budget=int(total_budget),
+        region_quota={},
+        starved_regions=[],
+        capacity_capped_regions=[],
+        redistributed_count=0,
+        active_region_count=0,
+        inactive_due_to_max_active_regions=[],
+        uniform_candidates_generated=int(final_count),
+        uniform_candidates_selected=int(final_count),
+        weighted_internal_dedup_removed_count=0,
+        dedup_removed_count=0,
+        uniform_backfill_count=0,
+        region_backfill_count=0,
+        backfill_count=0,
+        final_shortfall=max(0, int(total_budget) - int(final_count)),
+    )
+
 
 def load_sam_model(checkpoint_path) -> SAM:
     # 전체 실행에서 딱 1번만 호출. 루프 안에서 재생성 금지.
@@ -779,6 +873,8 @@ def main():
     if not variants:
         raise ValueError(f"No variants selected from args.variants={args.variants!r}")
 
+    dense_grid_only = all(is_dense_grid_variant(v) for v in variants)
+
     output_dir = resolve_run_output_dir(args.output_dir, args.run_name, args.no_run_subdir)
     os.makedirs(output_dir, exist_ok=True)
     summary_csv_path = os.path.join(output_dir, "summary.csv")
@@ -793,7 +889,14 @@ def main():
 
         pipeline_start = time.time()
         try:
-            prebudget = build_pools_once(image_path)
+            if dense_grid_only:
+                prebudget = PrebudgetResult(
+                    regions=[],
+                    pools=[],
+                    img_shape=read_image_shape(image_path),
+                )
+            else:
+                prebudget = build_pools_once(image_path)
             pipeline_sec = time.time() - pipeline_start
         except Exception as e:
             pipeline_sec = time.time() - pipeline_start
@@ -821,11 +924,21 @@ def main():
 
             try:
                 allocate_start = time.time()
-                final_queries, diagnostic = allocate_queries(
-                    prebudget.pools,
-                    prebudget.img_shape,
-                    variant,
-                )
+                if is_dense_grid_variant(variant):
+                    final_queries = build_dense_grid_queries(
+                        prebudget.img_shape,
+                        total_budget=variant.total_budget,
+                    )
+                    diagnostic = make_dense_grid_diagnostic(
+                        total_budget=variant.total_budget,
+                        final_count=len(final_queries),
+                    )
+                else:
+                    final_queries, diagnostic = allocate_queries(
+                        prebudget.pools,
+                        prebudget.img_shape,
+                        variant,
+                    )
                 allocate_sec = time.time() - allocate_start
 
                 points = final_queries_to_points(final_queries, prebudget.img_shape)
@@ -916,6 +1029,7 @@ def main():
                     "weighted_count": source_counts.get("weighted", 0),
                     "uniform_count": source_counts.get("uniform", 0),
                     "backfill_count": source_counts.get("backfill", 0),
+                    "dense_grid_count": source_counts.get("dense_grid", 0),
                     "H1": stage_counts.get("H1", 0),
                     "H2": stage_counts.get("H2", 0),
                     "H3": stage_counts.get("H3", 0),

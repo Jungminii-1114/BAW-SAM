@@ -2900,3 +2900,517 @@ Primary coverage-oriented variant:
 
 Dense-small-heavy subset은 향후 논문/보고서에서 limitation 또는 failure-mode analysis로 포함할 가치가 있다.
 특히 `000000002157`과 `000000000632`는 dense-small failure/counterexample visualization으로 계속 추적할 만하다.
+
+---
+
+## Phase 12A — Rank Percentile × u0.75 Ablation
+
+### Purpose
+
+Phase 10/11에서 다음 trade-off가 확인되었다.
+
+```text
+Hybrid-M32-rank_percentile:
+  high-IoU / large-object / cleaner-selection에 강함
+
+Hybrid-M32-raw-u0.75:
+  R50 / coverage / small-object macro recall에 강함
+```
+
+따라서 자연스러운 다음 질문은 다음과 같다.
+
+```text
+rank_percentile의 stage-quality normalization과 u0.75의 coverage를 결합하면,
+두 장점이 동시에 살아나는가?
+```
+
+이를 확인하기 위해 새 variant를 추가했다.
+
+```text
+Hybrid-M32-rank_percentile-u0.75
+```
+
+설정:
+
+```text
+max_active_regions = 32
+uniform_fraction = 0.75
+stage_quality_normalization = rank_percentile
+```
+
+---
+
+### Experimental Setup
+
+수정 파일:
+
+```text
+WGSM/evaluate_budget_controller_with_sam.py
+```
+
+추가 variant:
+
+```python
+VariantSpec(
+    name="Hybrid-M32-rank_percentile-u0.75",
+    uniform_fraction=0.75,
+    max_active_regions=32,
+    stage_quality_normalization="rank_percentile",
+)
+```
+
+실행:
+
+```bash
+python3 evaluate_budget_controller_with_sam.py \
+  --variants Hybrid-M32-rank_percentile-u0.75 \
+  --max-images 100 \
+  --save-masks \
+  --output-dir "SAM evaluation/phase12_rank_u075_ablation" \
+  --run-name "run_100img_rank_percentile_u075_v1"
+```
+
+전체 LVIS metric:
+
+```bash
+python3 evaluate_lvis_metrics_for_run.py \
+  --run-dir "SAM evaluation/phase12_rank_u075_ablation/run_100img_rank_percentile_u075_v1"
+```
+
+Size-stratified metric:
+
+```bash
+python3 evaluate_lvis_size_stratified_for_run.py \
+  --run-dir "SAM evaluation/phase12_rank_u075_ablation/run_100img_rank_percentile_u075_v1"
+```
+
+Dense-small subset:
+
+```bash
+python3 analyze_dense_small_subset.py \
+  --run-dir "SAM evaluation/phase12_rank_u075_ablation/run_100img_rank_percentile_u075_v1" \
+  --small-gt-threshold 20 \
+  --reference-variant Hybrid-M32-rank_percentile-u0.75
+```
+
+---
+
+### Overall 100-Image Result
+
+| variant | R50 | R75 | mR | dup_before mean |
+|---|---:|---:|---:|---:|
+| Hybrid-M32-rank_percentile | 0.5330 | 0.4579 | 0.4191 | 693.38 |
+| Hybrid-M32-raw | 0.5234 | 0.4443 | 0.4083 | 713.55 |
+| Hybrid-M32-raw-u0.75 | 0.5757 | 0.4490 | 0.4197 | 775.13 |
+| UniformOnly-128 | 0.5396 | 0.4208 | 0.4008 | 931.92 |
+| Hybrid-M32-rank_percentile-u0.75 | 0.5775 | 0.4545 | 0.4228 | 775.98 |
+
+`Hybrid-M32-rank_percentile-u0.75`가 전체 R50와 mR에서 가장 높다.
+
+```text
+R50 best: Hybrid-M32-rank_percentile-u0.75 = 0.5775
+mR best:  Hybrid-M32-rank_percentile-u0.75 = 0.4228
+```
+
+하지만 R75는 기존 `Hybrid-M32-rank_percentile`이 여전히 가장 높다.
+
+```text
+R75 best: Hybrid-M32-rank_percentile = 0.4579
+rank_percentile-u0.75 R75 = 0.4545
+```
+
+따라서 결합 variant는 coverage와 평균 recall을 끌어올렸지만, high-IoU 정밀도에서는 기존 rank variant를 완전히 넘지는 못했다.
+
+---
+
+### Size-Stratified Result
+
+#### Small GT
+
+| variant | R50 macro | R75 macro | mR macro | R50 micro | R75 micro | mR micro |
+|---|---:|---:|---:|---:|---:|---:|
+| Hybrid-M32-rank_percentile | 0.2047 | 0.1486 | 0.1286 | 0.1486 | 0.0951 | 0.0905 |
+| Hybrid-M32-raw-u0.75 | 0.2601 | 0.1613 | 0.1567 | 0.1590 | 0.0951 | 0.0949 |
+| Hybrid-M32-rank_percentile-u0.75 | 0.2597 | 0.1658 | 0.1569 | 0.1575 | 0.0936 | 0.0933 |
+
+Small GT에서는 새 조합이 매우 좋다.
+
+```text
+small R75 macro best: Hybrid-M32-rank_percentile-u0.75 = 0.1658
+small mR macro best:  Hybrid-M32-rank_percentile-u0.75 = 0.1569
+```
+
+이는 `u0.75` coverage의 장점과 `rank_percentile` normalization의 장점이 small macro 기준에서는 어느 정도 결합되었음을 보여준다.
+
+---
+
+#### Medium GT
+
+| variant | R50 macro | R75 macro | mR macro | R50 micro | R75 micro | mR micro |
+|---|---:|---:|---:|---:|---:|---:|
+| Hybrid-M32-rank_percentile | 0.6486 | 0.5356 | 0.4801 | 0.5687 | 0.4505 | 0.4129 |
+| Hybrid-M32-raw-u0.75 | 0.6596 | 0.5292 | 0.4718 | 0.5962 | 0.4643 | 0.4236 |
+| Hybrid-M32-rank_percentile-u0.75 | 0.6641 | 0.5324 | 0.4751 | 0.6016 | 0.4643 | 0.4261 |
+
+Medium GT에서는 새 조합이 R50와 micro mR에서 강하다.
+
+```text
+medium R50 macro best: Hybrid-M32-rank_percentile-u0.75 = 0.6641
+medium R50 micro best: Hybrid-M32-rank_percentile-u0.75 = 0.6016
+medium mR micro best:  Hybrid-M32-rank_percentile-u0.75 = 0.4261
+```
+
+하지만 macro R75/mR에서는 기존 `Hybrid-M32-rank_percentile`이 여전히 우세하다.
+
+```text
+rank medium mR macro = 0.4801
+rank-u0.75 medium mR macro = 0.4751
+```
+
+즉 medium에서도 coverage는 개선되지만, high-IoU 정밀도는 약간 trade-off가 있다.
+
+---
+
+#### Large GT
+
+| variant | R50 macro | R75 macro | mR macro | R50 micro | R75 micro | mR micro |
+|---|---:|---:|---:|---:|---:|---:|
+| Hybrid-M32-rank_percentile | 0.9238 | 0.8310 | 0.7715 | 0.9130 | 0.7971 | 0.7551 |
+| Hybrid-M32-raw-u0.75 | 0.9208 | 0.8082 | 0.7482 | 0.9058 | 0.7681 | 0.7261 |
+| Hybrid-M32-rank_percentile-u0.75 | 0.9208 | 0.8113 | 0.7503 | 0.9058 | 0.7754 | 0.7312 |
+
+Large GT에서는 기존 `Hybrid-M32-rank_percentile`이 확실히 더 좋다.
+
+```text
+large mR macro:
+rank = 0.7715
+rank-u0.75 = 0.7503
+```
+
+이는 uniform_fraction을 0.75로 올리면서 weighted budget이 줄어들고, 그 결과 large/high-IoU 쪽에서 rank의 장점 일부를 잃는 것으로 해석할 수 있다.
+
+---
+
+### Dense-Small Subset Result
+
+| variant | R50 macro | R75 macro | mR macro | R50 micro | R75 micro |
+|---|---:|---:|---:|---:|---:|
+| Hybrid-M32-rank_percentile | 0.2324 | 0.1415 | 0.1449 | 0.2037 | 0.1324 |
+| Hybrid-M32-raw-u0.75 | 0.2413 | 0.1532 | 0.1559 | 0.2200 | 0.1487 |
+| UniformOnly-128 | 0.2512 | 0.1580 | 0.1633 | 0.2200 | 0.1446 |
+| Hybrid-M32-rank_percentile-u0.75 | 0.2475 | 0.1523 | 0.1585 | 0.2240 | 0.1466 |
+
+Dense-small subset에서는 새 조합이 기존 rank보다 좋아졌다.
+
+```text
+rank mR macro = 0.1449
+rank-u0.75 mR macro = 0.1585
+```
+
+하지만 dense-small macro 기준으로는 UniformOnly가 여전히 가장 높다.
+
+```text
+UniformOnly mR macro = 0.1633
+rank-u0.75 mR macro = 0.1585
+```
+
+따라서 dense-small limitation은 완화되었지만 완전히 해결되지는 않았다.
+
+---
+
+### Phase 12A Interpretation
+
+Phase 12A는 성공적인 ablation이다.
+
+핵심 결론:
+
+```text
+rank_percentile-u0.75 improves overall R50/mR and small/medium coverage,
+but does not preserve the full high-IoU / large-object advantage of rank_percentile.
+```
+
+즉 `rank_percentile`과 `u0.75`의 장점은 어느 정도 결합되지만, 완전히 공짜로 합쳐지지는 않는다.
+여전히 coverage와 precision 사이의 trade-off가 존재한다.
+
+현재 variant 역할은 다음과 같이 업데이트한다.
+
+```text
+Primary balanced candidate:
+  Hybrid-M32-rank_percentile-u0.75
+
+Primary high-IoU / large-object candidate:
+  Hybrid-M32-rank_percentile
+
+Coverage-heavy candidate:
+  Hybrid-M32-raw-u0.75
+
+Core baselines:
+  UniformOnly-128
+  Hybrid-M32-raw
+```
+
+Phase 12A의 결론은 open-ended/object-proposal 단계로 넘어가기 전에 중요한 의미가 있다.
+이제 단일 최종 variant를 하나로 고르기보다, operating point가 다른 2~3개 variant를 유지한 채 외부 baseline과 비교하는 것이 더 타당하다.
+
+---
+
+## Phase 12B — DenseGrid-128 External Baseline
+
+### Purpose
+
+이 실험은 WGSM 계열이 “우리 내부 variant끼리만 좋아 보이는 것”이 아니라, 순수 image-space dense grid point-prompt baseline보다 실제로 우수한지 확인하기 위해 설계했다.
+
+지금까지 비교한 `UniformOnly-128`은 Budget Controller 내부 uniform branch를 사용한다.
+따라서 완전히 단순한 외부-ish baseline으로 다음 variant를 추가했다.
+
+```text
+DenseGrid-128
+```
+
+확인하고자 한 질문:
+
+1. `DenseGrid-128`이 `UniformOnly-128`보다 강한가?
+2. WGSM 계열이 DenseGrid 대비 high-IoU 또는 mR에서 이기는가?
+3. dense-small-heavy subset에서는 dense grid가 더 강한가?
+4. DenseGrid의 duplicate/postprocess 특성은 UniformOnly와 비슷한가?
+
+---
+
+### Experimental Setup
+
+수정 파일:
+
+```text
+WGSM/evaluate_budget_controller_with_sam.py
+```
+
+추가 variant:
+
+```text
+DenseGrid-128
+```
+
+DenseGrid point layout:
+
+```text
+16 × 8 = 128 image-space grid points
+points are placed at cell centers
+x = width/column axis
+y = height/row axis
+```
+
+DenseGrid는 Budget Controller와 WGSM prebudget pipeline을 우회한다.
+즉 SWT/H1/H2/H3/RegionScore 없이 이미지 shape만 읽어서 128개 point를 만든다.
+
+실행:
+
+```bash
+python3 evaluate_budget_controller_with_sam.py \
+  --variants DenseGrid-128 \
+  --max-images 100 \
+  --save-masks \
+  --output-dir "SAM evaluation/phase12_densegrid_baseline" \
+  --run-name "run_100img_densegrid128_v1"
+```
+
+전체 LVIS metric:
+
+```bash
+python3 evaluate_lvis_metrics_for_run.py \
+  --run-dir "SAM evaluation/phase12_densegrid_baseline/run_100img_densegrid128_v1"
+```
+
+Size-stratified metric:
+
+```bash
+python3 evaluate_lvis_size_stratified_for_run.py \
+  --run-dir "SAM evaluation/phase12_densegrid_baseline/run_100img_densegrid128_v1"
+```
+
+Dense-small subset:
+
+```bash
+python3 analyze_dense_small_subset.py \
+  --run-dir "SAM evaluation/phase12_densegrid_baseline/run_100img_densegrid128_v1" \
+  --small-gt-threshold 20 \
+  --reference-variant DenseGrid-128
+```
+
+---
+
+### Overall 100-Image Result
+
+| variant | R50 | R75 | mR | pred_after mean | dup_before mean |
+|---|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 0.5370 | 0.4402 | 0.4022 | 32.67 | 954.73 |
+| UniformOnly-128 | 0.5396 | 0.4208 | 0.4008 | 33.72 | 931.92 |
+| Hybrid-M32-rank_percentile | 0.5330 | 0.4579 | 0.4191 | 37.35 | 693.38 |
+| Hybrid-M32-raw-u0.75 | 0.5757 | 0.4490 | 0.4197 | 37.35 | 775.13 |
+| Hybrid-M32-rank_percentile-u0.75 | 0.5775 | 0.4545 | 0.4228 | 37.38 | 775.98 |
+
+해석:
+
+- DenseGrid는 UniformOnly와 전체 성능이 매우 비슷하다.
+- DenseGrid는 Uniform보다 R75/mR이 약간 높지만, duplicate는 더 많다.
+- WGSM 계열의 best variant인 `Hybrid-M32-rank_percentile-u0.75`는 DenseGrid보다 R50/R75/mR 모두 높다.
+- 기존 `Hybrid-M32-rank_percentile`은 R50에서는 DenseGrid보다 낮지만, R75/mR에서는 DenseGrid보다 높다.
+
+즉 전체 100-image 기준에서는 DenseGrid가 강한 baseline이긴 하지만, WGSM 계열의 주요 candidate를 넘지는 못했다.
+
+---
+
+### Size-Stratified Result
+
+#### Small GT
+
+| variant | R50 macro | R75 macro | mR macro | R50 micro | R75 micro | mR micro |
+|---|---:|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 0.2035 | 0.1525 | 0.1345 | 0.1114 | 0.0817 | 0.0744 |
+| UniformOnly-128 | 0.2213 | 0.1439 | 0.1361 | 0.1174 | 0.0728 | 0.0710 |
+| Hybrid-M32-rank_percentile | 0.2047 | 0.1486 | 0.1286 | 0.1486 | 0.0951 | 0.0905 |
+| Hybrid-M32-raw-u0.75 | 0.2601 | 0.1613 | 0.1567 | 0.1590 | 0.0951 | 0.0949 |
+| Hybrid-M32-rank_percentile-u0.75 | 0.2597 | 0.1658 | 0.1569 | 0.1575 | 0.0936 | 0.0933 |
+
+Small GT에서는 DenseGrid가 나쁘지는 않지만 best는 아니다.
+`Hybrid-M32-rank_percentile-u0.75`와 `Hybrid-M32-raw-u0.75`가 small macro mR에서 더 좋다.
+
+```text
+small mR macro:
+rank-u0.75 = 0.1569
+raw-u0.75  = 0.1567
+DenseGrid  = 0.1345
+```
+
+즉 u0.75 계열의 coverage는 단순 dense grid와 같지 않다.
+WGSM/Budget Controller와 결합된 coverage-heavy selection이 small macro 성능에서 더 좋은 operating point를 만든다.
+
+---
+
+#### Medium GT
+
+| variant | R50 macro | R75 macro | mR macro | R50 micro | R75 micro | mR micro |
+|---|---:|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 0.6878 | 0.5680 | 0.5049 | 0.6264 | 0.4945 | 0.4505 |
+| UniformOnly-128 | 0.6354 | 0.5215 | 0.4674 | 0.6099 | 0.4588 | 0.4313 |
+| Hybrid-M32-rank_percentile | 0.6486 | 0.5356 | 0.4801 | 0.5687 | 0.4505 | 0.4129 |
+| Hybrid-M32-raw-u0.75 | 0.6596 | 0.5292 | 0.4718 | 0.5962 | 0.4643 | 0.4236 |
+| Hybrid-M32-rank_percentile-u0.75 | 0.6641 | 0.5324 | 0.4751 | 0.6016 | 0.4643 | 0.4261 |
+
+Medium GT에서는 DenseGrid가 매우 강하다.
+macro/micro 대부분에서 DenseGrid가 가장 좋다.
+
+```text
+medium mR macro:
+DenseGrid = 0.5049
+rank      = 0.4801
+rank-u0.75 = 0.4751
+```
+
+이 결과는 중요한 경고다.
+중간 크기 객체에 대해서는 단순하고 규칙적인 grid coverage가 WGSM 계열보다 더 안정적으로 작동할 수 있다.
+
+---
+
+#### Large GT
+
+| variant | R50 macro | R75 macro | mR macro | R50 micro | R75 micro | mR micro |
+|---|---:|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 0.9008 | 0.7792 | 0.7276 | 0.8986 | 0.7609 | 0.7167 |
+| UniformOnly-128 | 0.8969 | 0.7697 | 0.7363 | 0.8913 | 0.7391 | 0.7152 |
+| Hybrid-M32-rank_percentile | 0.9238 | 0.8310 | 0.7715 | 0.9130 | 0.7971 | 0.7551 |
+| Hybrid-M32-raw-u0.75 | 0.9208 | 0.8082 | 0.7482 | 0.9058 | 0.7681 | 0.7261 |
+| Hybrid-M32-rank_percentile-u0.75 | 0.9208 | 0.8113 | 0.7503 | 0.9058 | 0.7754 | 0.7312 |
+
+Large GT에서는 WGSM rank 계열이 DenseGrid보다 명확히 좋다.
+
+```text
+large mR macro:
+rank = 0.7715
+rank-u0.75 = 0.7503
+DenseGrid = 0.7276
+```
+
+이는 WGSM object-aware candidate가 large/high-IoU object proposal에서 실제 이득을 준다는 증거다.
+
+---
+
+### Dense-Small Subset Result
+
+| variant | R50 macro | R75 macro | mR macro | R50 micro | R75 micro |
+|---|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 0.2333 | 0.1575 | 0.1569 | 0.2098 | 0.1548 |
+| UniformOnly-128 | 0.2512 | 0.1580 | 0.1633 | 0.2200 | 0.1446 |
+| Hybrid-M32-raw-u0.75 | 0.2413 | 0.1532 | 0.1559 | 0.2200 | 0.1487 |
+| Hybrid-M32-rank_percentile-u0.75 | 0.2475 | 0.1523 | 0.1585 | 0.2240 | 0.1466 |
+| Hybrid-M32-rank_percentile | 0.2324 | 0.1415 | 0.1449 | 0.2037 | 0.1324 |
+
+Dense-small overall subset에서 DenseGrid는 강하지만 압도적이지는 않다.
+
+```text
+dense-small mR macro:
+UniformOnly = 0.1633
+rank-u0.75  = 0.1585
+DenseGrid   = 0.1569
+```
+
+하지만 small-only row만 보면 DenseGrid는 약하다.
+
+```text
+DenseGrid small-only mR macro = 0.0452
+DenseGrid small-only R50 macro = 0.0718
+```
+
+즉 DenseGrid의 dense-small overall 성능은 small GT 자체를 잘 맞춰서라기보다, 같은 이미지 안의 medium/large GT contribution까지 포함된 결과일 가능성이 크다.
+
+---
+
+### Phase 12B Interpretation
+
+Phase 12B의 결론은 미묘하지만 매우 중요하다.
+
+1. DenseGrid는 약한 baseline이 아니다.
+   - 특히 medium GT에서는 매우 강하다.
+2. 하지만 WGSM best candidate인 `Hybrid-M32-rank_percentile-u0.75`는 전체 R50/R75/mR에서 DenseGrid보다 좋다.
+3. Large/high-IoU에서는 `Hybrid-M32-rank_percentile`이 DenseGrid보다 명확히 좋다.
+4. Dense-small-heavy subset에서는 uniform/dense coverage가 여전히 강하므로, 이 regime은 WGSM rank 계열의 limitation으로 유지된다.
+
+따라서 Phase 12B는 다음 질문에 어느 정도 긍정적으로 답한다.
+
+```text
+WGSM 계열은 단순 dense grid보다 전체/large/high-IoU 측면에서 유리하다.
+그러나 medium object와 dense coverage regime에서는 dense grid가 매우 강한 baseline이다.
+```
+
+---
+
+### Phase 12B Decision
+
+이 결과를 바탕으로 다음 비교표에서는 반드시 DenseGrid를 포함한다.
+
+```text
+Core comparison set:
+  DenseGrid-128
+  UniformOnly-128
+  Hybrid-M32-raw
+  Hybrid-M32-rank_percentile
+  Hybrid-M32-raw-u0.75
+  Hybrid-M32-rank_percentile-u0.75
+```
+
+현재 가장 좋은 candidate 역할:
+
+```text
+Balanced best candidate:
+  Hybrid-M32-rank_percentile-u0.75
+
+High-IoU / large-object candidate:
+  Hybrid-M32-rank_percentile
+
+Coverage baseline/candidate:
+  DenseGrid-128
+  UniformOnly-128
+  Hybrid-M32-raw-u0.75
+```
+
+다음 단계에서는 SAM automatic mask generator 또는 SAM-OED/Seher proposal baseline과의 비교로 넘어갈 수 있다.
+다만 DenseGrid가 이미 상당히 강한 baseline으로 확인되었으므로, 다음부터는 단순히 WGSM 내부 variant끼리만 비교해서는 안 된다.
