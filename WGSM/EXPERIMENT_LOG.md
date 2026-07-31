@@ -2454,3 +2454,256 @@ Coverage-heavy comparison: Hybrid-M32-raw-u0.75
 Phase 9는 `Hybrid-M32-rank_percentile`을 폐기할 이유를 만들지는 않았다.
 오히려 이 variant의 장점이 medium/large와 high-IoU 쪽에서 안정적이라는 점을 확인했다.
 하지만 small dense-instance regime은 명확한 limitation으로 남는다.
+
+---
+
+## Phase 10 — 100-Image LVIS Evaluation
+
+### Purpose
+
+Phase 7의 50-image LVIS evaluation에서는 `Hybrid-M32-rank_percentile`이 가장 좋은 empirical candidate로 올라왔다.
+Phase 8/9에서는 이 결과를 provenance와 size-stratified 관점에서 해석했다.
+
+Phase 10의 목적은 다음과 같다.
+
+1. 50-image subset에서 관찰된 경향이 100-image subset에서도 유지되는지 확인한다.
+2. `Hybrid-M32-rank_percentile`이 계속 단독 best인지, 아니면 다른 variant와 trade-off 관계를 형성하는지 확인한다.
+3. 100-image 기준에서도 size-stratified 결과가 Phase 9와 일관적인지 확인한다.
+
+---
+
+### Experimental Setup
+
+실행 대상 variant:
+
+```text
+UniformOnly-128
+Hybrid-M32-raw
+Hybrid-M32-rank_percentile
+Hybrid-M32-raw-u0.75
+```
+
+Run directory:
+
+```text
+WGSM/SAM evaluation/phase10_lvis_100img/run_100img_4variant_v1/
+```
+
+전체 LVIS metric:
+
+```bash
+python3 evaluate_lvis_metrics_for_run.py \
+  --run-dir "SAM evaluation/phase10_lvis_100img/run_100img_4variant_v1"
+```
+
+Size-stratified metric:
+
+```bash
+python3 evaluate_lvis_size_stratified_for_run.py \
+  --run-dir "SAM evaluation/phase10_lvis_100img/run_100img_4variant_v1"
+```
+
+LVIS-evaluable rows:
+
+```text
+evaluated rows = 388
+skipped rows   = 12
+
+97 images × 4 variants = 388 evaluated rows
+```
+
+즉 100개 이미지 중 97개가 LVIS val annotation에 존재했고, 3개 이미지는 variant별로 skip되었다.
+
+---
+
+### Overall 100-Image Results
+
+| variant | n images | pred_after mean | R50 | R75 | mR | dup_before mean |
+|---|---:|---:|---:|---:|---:|---:|
+| Hybrid-M32-rank_percentile | 97 | 37.35 | 0.5330 | 0.4579 | 0.4191 | 693.38 |
+| Hybrid-M32-raw | 97 | 37.06 | 0.5234 | 0.4443 | 0.4083 | 713.55 |
+| Hybrid-M32-raw-u0.75 | 97 | 37.35 | 0.5757 | 0.4490 | 0.4197 | 775.13 |
+| UniformOnly-128 | 97 | 33.72 | 0.5396 | 0.4208 | 0.4008 | 931.92 |
+
+Metric별 best:
+
+| metric | best variant | value |
+|---|---|---:|
+| R50 | Hybrid-M32-raw-u0.75 | 0.5757 |
+| R75 | Hybrid-M32-rank_percentile | 0.4579 |
+| mR | Hybrid-M32-raw-u0.75 | 0.4197 |
+| lowest duplicate before postprocess | Hybrid-M32-rank_percentile | 693.38 |
+
+중요한 점은 `mR` 차이가 매우 작다는 것이다.
+
+```text
+Hybrid-M32-raw-u0.75 mR       = 0.4197
+Hybrid-M32-rank_percentile mR = 0.4191
+difference                   = 0.0006
+```
+
+반면 R50에서는 `Hybrid-M32-raw-u0.75`가 더 뚜렷하게 앞선다.
+
+```text
+Hybrid-M32-raw-u0.75 R50       = 0.5757
+Hybrid-M32-rank_percentile R50 = 0.5330
+difference                    = 0.0427
+```
+
+R75에서는 `Hybrid-M32-rank_percentile`이 앞선다.
+
+```text
+Hybrid-M32-rank_percentile R75 = 0.4579
+Hybrid-M32-raw-u0.75 R75       = 0.4490
+difference                    = 0.0089
+```
+
+따라서 100-image 결과는 `rank_percentile`의 단독 우위라기보다 다음 trade-off를 보여준다.
+
+```text
+Hybrid-M32-raw-u0.75        -> coverage-heavy / R50-oriented candidate
+Hybrid-M32-rank_percentile  -> high-IoU / cleaner-selection candidate
+```
+
+---
+
+### Size-Stratified Results — Small GT
+
+| variant | GT sum | R50 macro | R75 macro | mR macro | R50 micro | R75 micro | mR micro |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid-M32-rank_percentile | 673 | 0.2047 | 0.1486 | 0.1286 | 0.1486 | 0.0951 | 0.0905 |
+| Hybrid-M32-raw | 673 | 0.1901 | 0.1359 | 0.1195 | 0.1545 | 0.0981 | 0.0935 |
+| Hybrid-M32-raw-u0.75 | 673 | 0.2601 | 0.1613 | 0.1567 | 0.1590 | 0.0951 | 0.0949 |
+| UniformOnly-128 | 673 | 0.2213 | 0.1439 | 0.1361 | 0.1174 | 0.0728 | 0.0710 |
+
+Small GT에서는 `Hybrid-M32-raw-u0.75`가 가장 강하다.
+
+```text
+small mR macro:
+u0.75   = 0.1567
+uniform = 0.1361
+rank    = 0.1286
+raw     = 0.1195
+```
+
+이는 uniform 비율을 높인 coverage-heavy 설정이 small object recall을 끌어올린다는 신호다.
+다만 small micro에서는 raw/u0.75/rank의 차이가 매우 작고, dense-small-heavy 이미지의 영향을 계속 받는다.
+
+---
+
+### Size-Stratified Results — Medium GT
+
+| variant | GT sum | R50 macro | R75 macro | mR macro | R50 micro | R75 micro | mR micro |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid-M32-rank_percentile | 364 | 0.6486 | 0.5356 | 0.4801 | 0.5687 | 0.4505 | 0.4129 |
+| Hybrid-M32-raw | 364 | 0.6299 | 0.5087 | 0.4577 | 0.5632 | 0.4423 | 0.4063 |
+| Hybrid-M32-raw-u0.75 | 364 | 0.6596 | 0.5292 | 0.4718 | 0.5962 | 0.4643 | 0.4236 |
+| UniformOnly-128 | 364 | 0.6354 | 0.5215 | 0.4674 | 0.6099 | 0.4588 | 0.4313 |
+
+Medium GT는 혼전이다.
+
+```text
+macro R50 best: Hybrid-M32-raw-u0.75
+macro R75 best: Hybrid-M32-rank_percentile
+macro mR best:  Hybrid-M32-rank_percentile
+micro R50 best: UniformOnly-128
+micro R75 best: Hybrid-M32-raw-u0.75
+micro mR best:  UniformOnly-128
+```
+
+해석:
+
+- `u0.75`는 medium R50 coverage를 올린다.
+- `rank_percentile`은 macro high-IoU/mR에서 안정적이다.
+- `UniformOnly-128`은 medium micro coverage에서 의외로 강하다.
+
+Uniform baseline이 medium object에서 약하지 않다는 점은 중요하다.
+즉 WGSM 계열의 장점을 주장하려면 단순 R50 coverage가 아니라 high-IoU, duplicate reduction, provenance, dense-scene behavior까지 같이 보여줘야 한다.
+
+---
+
+### Size-Stratified Results — Large GT
+
+| variant | GT sum | R50 macro | R75 macro | mR macro | R50 micro | R75 micro | mR micro |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Hybrid-M32-rank_percentile | 138 | 0.9238 | 0.8310 | 0.7715 | 0.9130 | 0.7971 | 0.7551 |
+| Hybrid-M32-raw | 138 | 0.9238 | 0.8279 | 0.7687 | 0.9130 | 0.7899 | 0.7486 |
+| Hybrid-M32-raw-u0.75 | 138 | 0.9208 | 0.8082 | 0.7482 | 0.9058 | 0.7681 | 0.7261 |
+| UniformOnly-128 | 138 | 0.8969 | 0.7697 | 0.7363 | 0.8913 | 0.7391 | 0.7152 |
+
+Large GT에서는 `Hybrid-M32-rank_percentile`이 가장 안정적으로 우세하다.
+
+```text
+large macro/micro high-IoU best: Hybrid-M32-rank_percentile
+```
+
+이는 `rank_percentile`이 small object만 챙기고 large object를 희생하는 방식이 아니라는 점을 보여준다.
+오히려 large object에서는 high-IoU와 mR 모두에서 가장 좋은 후보로 남는다.
+
+---
+
+### Phase 10 Interpretation
+
+Phase 10은 Phase 7/8/9의 결론을 업데이트한다.
+
+50-image 기준에서는 `Hybrid-M32-rank_percentile`을 main empirical candidate로 둘 수 있었다.
+하지만 100-image 기준에서는 단일 winner보다는 다음의 trade-off가 더 정확하다.
+
+```text
+Coverage vs Precision
+```
+
+Variant별 역할:
+
+```text
+Hybrid-M32-raw-u0.75:
+  stronger R50 and small/medium coverage
+
+Hybrid-M32-rank_percentile:
+  stronger R75, large-object recall, and lower pre-postprocess duplicate count
+
+Hybrid-M32-raw:
+  diagnostic raw WGSM baseline
+
+UniformOnly-128:
+  strong medium-object micro baseline, but higher duplicate count and weaker high-IoU behavior
+```
+
+따라서 현재 가장 정확한 결론은 다음과 같다.
+
+```text
+There is no single universally dominant variant.
+Hybrid-M32-raw-u0.75 is stronger for R50/coverage and small-object macro recall,
+while Hybrid-M32-rank_percentile is stronger for high-IoU, large objects, and cleaner selection.
+```
+
+---
+
+### Phase 10 Decision
+
+대표 후보를 하나로 줄이기보다는, 당분간 두 개의 primary variants를 유지한다.
+
+```text
+Primary high-IoU / cleaner-selection candidate:
+  Hybrid-M32-rank_percentile
+
+Primary coverage-heavy candidate:
+  Hybrid-M32-raw-u0.75
+```
+
+이 결정이 좋은 이유:
+
+1. `rank_percentile`은 stage-quality-normalization이라는 현재 연구 아이디어를 가장 잘 대표한다.
+2. `u0.75`는 uniform/WGSM 비율 조정이 실제 coverage와 R50에 큰 영향을 준다는 실용적 ablation 결과를 보여준다.
+3. 두 variant는 서로 대체 관계라기보다, 서로 다른 operating point를 가진다.
+
+향후 큰 규모 평가 또는 논문식 결과표에서는 다음 4개 variant를 유지한다.
+
+```text
+UniformOnly-128
+Hybrid-M32-raw
+Hybrid-M32-rank_percentile
+Hybrid-M32-raw-u0.75
+```
+
+다음 단계에서는 이 trade-off가 더 큰 subset에서도 유지되는지 보거나, dense-small-instance subset을 별도로 정의해 `raw/u0.75/rank`의 차이를 더 정밀하게 분석할 수 있다.
