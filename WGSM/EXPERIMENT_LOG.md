@@ -5697,3 +5697,303 @@ This would avoid the main failure observed here:
 ```text
 valid_lvis -> invalid/unknown degradation
 ```
+
+---
+
+## Phase 15E — Label Normalization Audit
+
+### Purpose
+
+Phase 15D showed that prompt engineering is not the next bottleneck.
+The H3 two-image CoT intervention did not improve the paired evaluable rate.
+
+Therefore Phase 15E focuses on the more immediate issue:
+
+```text
+Can we make raw VLM labels more faithfully evaluable in LVIS label space
+without running any additional VLM inference?
+```
+
+This phase audits the 50-image top-score red-box stream from Phase 15D.
+
+Input:
+
+```text
+WGSM/SAM evaluation/phase15_openended_smoke/phase15_raw_u075_50img_top5_qwen_redbox_smoke_provenancefix.json
+```
+
+The original normalization result was:
+
+```text
+records_total: 250
+evaluable_lvis_label_count: 99
+evaluable_lvis_label_rate: 0.3960
+
+valid_lvis: 73
+synonym_mapped: 26
+invalid: 60
+unknown: 60
+background: 16
+generic: 12
+part: 3
+```
+
+The audit asks whether some `invalid` or `generic` labels are actually recoverable through conservative LVIS alias/status rules.
+
+---
+
+### Important Bug Found
+
+`person` is an LVIS category:
+
+```text
+LVIS category:
+  person
+
+LVIS synonyms:
+  person, baby, child, boy, girl, man, woman, human
+```
+
+However, the first version of `normalize_vlm_labels.py` included `person` in `GENERIC_LABELS`.
+Because generic/background/part checks were applied before LVIS category lookup, raw `person` labels were incorrectly classified as:
+
+```text
+person -> generic
+```
+
+This was wrong.
+
+Fix:
+
+```text
+Remove person from GENERIC_LABELS.
+Allow raw person to match LVIS person directly.
+```
+
+This is a real evaluation bugfix, not a tuning trick.
+
+---
+
+### Conservative Alias/Status Updates
+
+Added conservative project-local aliases:
+
+| raw label | normalized LVIS label | reason |
+|---|---|---|
+| bus | bus_(vehicle) | common abbreviation, exact semantic match |
+| laptop | laptop_computer | common abbreviation, exact semantic match |
+| monitor | monitor_(computer_equipment) computer_monitor | common abbreviation, exact semantic match |
+| computer_monitor | monitor_(computer_equipment) computer_monitor | exact semantic match |
+| tie | necktie | common abbreviation |
+| skier | person | role-specific person label |
+| baseball_player | person | role-specific person label |
+| paddleboarder | person | role-specific person label |
+
+Added background/stuff labels:
+
+```text
+mountain
+cloud
+dirt
+pavement
+stone
+tile
+brick
+tree
+baseball_field
+```
+
+`tree` deserves a note.
+LVIS v1 does not contain a generic `tree` category.
+It only has related categories such as `Christmas_tree`, `street_sign`, and `streetlight`.
+Therefore generic raw `tree` should not be mapped to an LVIS object category.
+For this open-ended proposal-label audit, it is treated as background/stuff rather than as evaluable LVIS.
+
+Ambiguous labels intentionally left invalid:
+
+```text
+tennis
+glass
+pitcher
+paper
+light
+computer
+polo
+bar
+bridge
+carousel
+whiteboard
+```
+
+These may sometimes refer to real objects, but the raw label is too underspecified to map safely to one LVIS category.
+For example:
+
+```text
+tennis -> tennis_ball or tennis_racket?
+glass -> drinking_glass, shot_glass, spectacles, window/glass material?
+pitcher -> vessel or baseball role?
+light -> traffic_light, streetlight, headlight, lightbulb, spotlight?
+computer -> laptop, monitor, keyboard, mouse, full desktop?
+```
+
+Mapping these automatically would inflate the evaluable count but contaminate label correctness.
+
+---
+
+### Audited 50-Image Normalization Result
+
+Output:
+
+```text
+WGSM/SAM evaluation/phase15_openended_smoke/label_normalization/phase15_raw_u075_50img_top5_qwen_redbox_smoke_provenancefix_phase15e_audit/
+```
+
+Audited result:
+
+```text
+records_total: 250
+evaluable_lvis_label_count: 125
+evaluable_lvis_label_rate: 0.5000
+```
+
+Status counts:
+
+| status | before | after | delta |
+|---|---:|---:|---:|
+| valid_lvis | 73 | 81 | +8 |
+| synonym_mapped | 26 | 44 | +18 |
+| invalid | 60 | 23 | -37 |
+| background | 16 | 35 | +19 |
+| generic | 12 | 4 | -8 |
+| part | 3 | 3 | 0 |
+| unknown | 60 | 60 | 0 |
+
+Main improvement:
+
+```text
+evaluable labels: 99 -> 125
+evaluable rate:   39.6% -> 50.0%
+```
+
+This is a substantial improvement without any additional VLM inference.
+
+Normalized label highlights after audit:
+
+| normalized label | count |
+|---|---:|
+| person | 26 |
+| bus_(vehicle) | 7 |
+| banana | 6 |
+| apple | 5 |
+| zebra | 5 |
+| toilet | 5 |
+| stop_sign | 4 |
+| teddy_bear | 4 |
+| plate | 4 |
+| bed | 3 |
+| telephone | 3 |
+| monitor_(computer_equipment) computer_monitor | 3 |
+| cat | 3 |
+| chair | 3 |
+| skateboard | 3 |
+| sofa | 3 |
+
+Remaining non-evaluable labels after audit:
+
+```text
+unknown: 60
+invalid: 23
+background: 35
+generic: 4
+part: 3
+```
+
+Remaining invalid labels:
+
+```text
+bar, bone, bridge, carousel, column, computer, glass, house, light,
+paddleboard, paper, pitcher, polo, rice, tennis, whiteboard
+```
+
+At this point, most remaining invalid labels are better treated as label-space ambiguity rather than simple alias misses.
+
+---
+
+### Effect on H3 Red-Box vs CoT Comparison
+
+Because the normalization rules changed, the H3 paired prompt comparison from Phase 15D was recomputed under the audited rules.
+
+Output:
+
+```text
+WGSM/SAM evaluation/phase15_openended_smoke/prompt_comparison/phase15e_audited_h3_redbox_vs_two_image_cot/
+```
+
+Audited H3 red-box baseline:
+
+```text
+paired_count: 36
+red-box evaluable: 17 / 36 = 0.4722
+```
+
+Audited H3 two-image CoT:
+
+```text
+CoT evaluable: 15 / 36 = 0.4167
+```
+
+Pairwise:
+
+```text
+improved_count: 2
+degraded_count: 4
+```
+
+Thus, the Phase 15D decision remains unchanged.
+Even after better normalization, H3-specific CoT is still not supported.
+
+```text
+Do not adopt H3-only selective CoT.
+```
+
+The more important intervention was label normalization, not prompt escalation.
+
+---
+
+### Phase 15E Decision
+
+The immediate open-ended bottleneck is not more VLM inference.
+It is label-space normalization and error typing.
+
+Current best state:
+
+```text
+50-image top-score red-box stream
+  250 proposals
+  125 LVIS-evaluable labels
+  50.0% evaluable rate
+```
+
+Recommended next steps:
+
+```text
+1. Keep red-box as the default prompt.
+2. Do not apply H3-only CoT by default.
+3. Use the audited normalization rules for future VLM analysis.
+4. If prompt escalation is revisited, trigger it only for red-box outputs with
+   unknown / invalid / generic status, not by source_stage alone.
+5. Next phase should move from labelability to open-ended correctness:
+   compare normalized labels against LVIS GT categories for matched proposals.
+```
+
+Phase 15E therefore converts the open-ended track from:
+
+```text
+Can we get labels?
+```
+
+to:
+
+```text
+Are the normalized labels correct for the objects covered by the proposals?
+```

@@ -46,6 +46,14 @@ LOCAL_ALIAS_TO_LVIS = {
     "teddy bear": "teddy_bear",
     "tv": "television_set",
     "television": "television_set",
+    "bus": "bus_(vehicle)",
+    "laptop": "laptop_computer",
+    "monitor": "monitor_(computer_equipment) computer_monitor",
+    "computer_monitor": "monitor_(computer_equipment) computer_monitor",
+    "tie": "necktie",
+    "skier": "person",
+    "baseball_player": "person",
+    "paddleboarder": "person",
 }
 
 
@@ -67,6 +75,15 @@ BACKGROUND_LABELS = {
     "ground",
     "snow",
     "sand",
+    "mountain",
+    "cloud",
+    "dirt",
+    "pavement",
+    "stone",
+    "tile",
+    "brick",
+    "tree",
+    "baseball_field",
     "tabletop",
     "wood",
 }
@@ -100,7 +117,6 @@ GENERIC_LABELS = {
     "stuff",
     "furniture",
     "animal",
-    "person",
     "clothing",
     "clothes",
     "food",
