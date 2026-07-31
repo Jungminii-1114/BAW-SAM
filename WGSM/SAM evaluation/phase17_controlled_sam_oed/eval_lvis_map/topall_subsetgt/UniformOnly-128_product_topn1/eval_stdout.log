@@ -1,0 +1,74 @@
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Loading predictions : /mnt/nvme1/Jungmin/WGSM/SAM evaluation/phase17_controlled_sam_oed/qwen_redbox/topall/UniformOnly-128_topall_qwen_redbox.json
+  14077 labeled predictions
+Loading LVIS GT     : /mnt/nvme1/Jungmin/WGSM/SAM evaluation/phase17_controlled_sam_oed/gt/lvis_v1_val_phase14_subset.json
+  13744 predictions match a GT image  (333 dropped)
+Loading CLIP embeddings: /mnt/nvme1/Jungmin/Seher_code/SAM_OED-main/outputs/lvis_embeddings/lvis_clip_embeddings_clip-vit-large-patch14.npy
+  1203 LVIS categories, dim=768
+
+Loading CLIP encoder: openai/clip-vit-large-patch14
+Loading weights:   0%|          | 0/196 [00:00<?, ?it/s]Loading weights: 100%|██████████| 196/196 [00:00<00:00, 6175.18it/s]
+[transformers] [1mCLIPTextModel LOAD REPORT[0m from: openai/clip-vit-large-patch14
+Key                                                            | Status     |  | 
+---------------------------------------------------------------+------------+--+-
+vision_model.encoder.layers.{0...23}.self_attn.out_proj.weight | UNEXPECTED |  | 
+vision_model.encoder.layers.{0...23}.self_attn.v_proj.weight   | UNEXPECTED |  | 
+vision_model.encoder.layers.{0...23}.mlp.fc1.weight            | UNEXPECTED |  | 
+vision_model.encoder.layers.{0...23}.layer_norm1.weight        | UNEXPECTED |  | 
+vision_model.encoder.layers.{0...23}.self_attn.k_proj.bias     | UNEXPECTED |  | 
+vision_model.encoder.layers.{0...23}.layer_norm2.bias          | UNEXPECTED |  | 
+vision_model.embeddings.class_embedding                        | UNEXPECTED |  | 
+vision_model.encoder.layers.{0...23}.self_attn.v_proj.bias     | UNEXPECTED |  | 
+vision_model.encoder.layers.{0...23}.self_attn.q_proj.weight   | UNEXPECTED |  | 
+vision_model.encoder.layers.{0...23}.layer_norm1.bias          | UNEXPECTED |  | 
+vision_model.encoder.layers.{0...23}.self_attn.out_proj.bias   | UNEXPECTED |  | 
+vision_model.encoder.layers.{0...23}.self_attn.k_proj.weight   | UNEXPECTED |  | 
+vision_model.encoder.layers.{0...23}.mlp.fc1.bias              | UNEXPECTED |  | 
+vision_model.encoder.layers.{0...23}.mlp.fc2.bias              | UNEXPECTED |  | 
+vision_model.encoder.layers.{0...23}.mlp.fc2.weight            | UNEXPECTED |  | 
+vision_model.encoder.layers.{0...23}.layer_norm2.weight        | UNEXPECTED |  | 
+vision_model.encoder.layers.{0...23}.self_attn.q_proj.bias     | UNEXPECTED |  | 
+vision_model.pre_layrnorm.weight                               | UNEXPECTED |  | 
+vision_model.pre_layrnorm.bias                                 | UNEXPECTED |  | 
+text_projection.weight                                         | UNEXPECTED |  | 
+vision_model.post_layernorm.weight                             | UNEXPECTED |  | 
+logit_scale                                                    | UNEXPECTED |  | 
+vision_model.post_layernorm.bias                               | UNEXPECTED |  | 
+vision_model.embeddings.position_embedding.weight              | UNEXPECTED |  | 
+visual_projection.weight                                       | UNEXPECTED |  | 
+vision_model.embeddings.patch_embedding.weight                 | UNEXPECTED |  | 
+
+Notes:
+- UNEXPECTED:	can be ignored when loading from different task/architecture; not ok if you expect identical arch.
+[07/31 18:38:27] lvis.results WARNING: Assuming user provided the results in correct format.
+
+Mapping (topk=50, top_n=1, fusion=product, use_description=False, use_visual=False)...
+  Encoding 606 unique VLM labels...
+  Mapped 9189 predictions  (skipped 0 unknown/unmapped)  [top_n=1, fusion=product]
+
+Predictions saved → /mnt/nvme1/Jungmin/WGSM/SAM evaluation/phase17_controlled_sam_oed/eval_lvis_map/topall_subsetgt/UniformOnly-128_product_topn1/UniformOnly-128_topall_qwen_redbox_lvis_predictions.json
+
+Running LVISEval...
+ Average Precision  (AP) @[ IoU=0.50:0.95 | area=   all | maxDets=300 catIds=all] = 0.143
+ Average Precision  (AP) @[ IoU=0.50      | area=   all | maxDets=300 catIds=all] = 0.185
+ Average Precision  (AP) @[ IoU=0.75      | area=   all | maxDets=300 catIds=all] = 0.148
+ Average Precision  (AP) @[ IoU=0.50:0.95 | area=     s | maxDets=300 catIds=all] = 0.026
+ Average Precision  (AP) @[ IoU=0.50:0.95 | area=     m | maxDets=300 catIds=all] = 0.243
+ Average Precision  (AP) @[ IoU=0.50:0.95 | area=     l | maxDets=300 catIds=all] = 0.327
+ Average Precision  (AP) @[ IoU=0.50:0.95 | area=   all | maxDets=300 catIds=  r] = 0.317
+ Average Precision  (AP) @[ IoU=0.50:0.95 | area=   all | maxDets=300 catIds=  c] = 0.109
+ Average Precision  (AP) @[ IoU=0.50:0.95 | area=   all | maxDets=300 catIds=  f] = 0.146
+ Average Recall     (AR) @[ IoU=0.50:0.95 | area=   all | maxDets=300 catIds=all] = 0.183
+ Average Recall     (AR) @[ IoU=0.50:0.95 | area=     s | maxDets=300 catIds=all] = 0.026
+ Average Recall     (AR) @[ IoU=0.50:0.95 | area=     m | maxDets=300 catIds=all] = 0.268
+ Average Recall     (AR) @[ IoU=0.50:0.95 | area=     l | maxDets=300 catIds=all] = 0.420
+
+────────────────────────────────────────
+  AP        (all):   14.27
+  AP  Rare      :   31.67
+  AP  Common    :   10.95
+  AP  Frequent  :   14.64
+────────────────────────────────────────
+Metrics saved → /mnt/nvme1/Jungmin/WGSM/SAM evaluation/phase17_controlled_sam_oed/eval_lvis_map/topall_subsetgt/UniformOnly-128_product_topn1/UniformOnly-128_topall_qwen_redbox_metrics.json
+Per-category AP → /mnt/nvme1/Jungmin/WGSM/SAM evaluation/phase17_controlled_sam_oed/eval_lvis_map/topall_subsetgt/UniformOnly-128_product_topn1/UniformOnly-128_topall_qwen_redbox_per_category_ap.csv
+Experiment log → /mnt/nvme1/Jungmin/WGSM/SAM evaluation/phase17_controlled_sam_oed/eval_lvis_map/topall_subsetgt/UniformOnly-128_product_topn1/experiments.jsonl
