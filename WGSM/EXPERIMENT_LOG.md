@@ -1,5 +1,11 @@
 # Experiment Log
 
+[한국어](EXPERIMENT_LOG.md) | [English](EXPERIMENT_LOG_EN.md)
+
+> 문서 정책: 이 파일은 한국어를 기준 언어로 유지한다. 공개/공유용 영어 요약은
+> `EXPERIMENT_LOG_EN.md`에 별도로 정리한다. 기존 실험 중 일부 영어 문장은 과거 기록을
+> 보존하기 위해 남아 있을 수 있으며, 이후 문서 정리 단계에서 순차적으로 한국어로 통일한다.
+
 이 파일의 목적: 어떤 git tag(코드 상태)에서 어떤 config로 돌렸을 때 어떤 결과가 나왔는지
 한 줄씩 남긴다. 코드 복사본(`budget_controller_v2.py` 같은)을 만드는 대신, 항상
 **하나의 코드 + config만 바꿔서 재현**하는 걸 원칙으로 한다 (재현 방법은 각 행의 명령어 참고).
@@ -5997,3 +6003,472 @@ to:
 ```text
 Are the normalized labels correct for the objects covered by the proposals?
 ```
+
+---
+
+## Phase 16 — Open-Ended Label Correctness Smoke Test
+
+### 목적
+
+Phase 15E까지는 VLM이 낸 raw label을 LVIS category로 정규화할 수 있는지, 즉 “라벨을 평가 가능한 형태로 만들 수 있는가”를 확인했다.
+
+Phase 16의 질문은 한 단계 더 직접적이다.
+
+```text
+SAM proposal이 실제 LVIS GT object를 충분히 덮었을 때,
+Qwen이 붙인 open-ended label은 그 GT category와 맞는가?
+```
+
+따라서 Phase 16은 단순 labelability가 아니라, open-ended object detection으로 넘어가기 전의 첫 correctness smoke test이다.
+
+사용한 입력은 Phase 15E에서 감사한 50-image top-score red-box stream이다.
+
+```text
+VLM input:
+  SAM evaluation/phase15_openended_smoke/label_normalization/
+  phase15_raw_u075_50img_top5_qwen_redbox_smoke_provenancefix_phase15e_audit/
+  phase15_raw_u075_50img_top5_qwen_redbox_smoke_provenancefix_normalized.json
+
+Mask source:
+  SAM evaluation/phase14_lvis_400img/run_400img_core5_v1/
+
+Output:
+  SAM evaluation/phase16_openended_correctness_smoke/
+  trackA_50img_top5_redbox_phase15e_norm_v2/
+```
+
+평가는 각 proposal mask를 LVIS GT mask와 class-agnostic IoU로 먼저 매칭한 뒤, 매칭된 GT category와 normalized VLM label의 LVIS category가 같은지 확인하는 방식으로 수행했다.
+
+두 threshold를 사용했다.
+
+```text
+IoU >= 0.50
+IoU >= 0.75
+```
+
+---
+
+### 데이터 유효성 확인
+
+입력 proposal은 총 250개였지만, 실제 평가는 240개에 대해 수행되었다.
+
+```text
+records_input:     250
+records_evaluated: 240
+records_skipped:    10
+```
+
+skip된 10개는 런타임 오류가 아니라, image id `2261`, `3255`가 현재 사용하는 `lvis_v1_val.json`의 image table에 없어서 제외된 것이다.
+
+따라서 Phase 16 결과는 다음 기준으로 해석한다.
+
+```text
+proposal_count:         240
+evaluable_label_count:  124
+evaluable_label_rate:   51.7%
+```
+
+여기서 evaluable label은 `valid_lvis` 또는 `synonym_mapped` 상태이면서 LVIS category id가 확정된 label을 의미한다.
+
+---
+
+### Overall Correctness 결과
+
+| 기준 | matched proposal | matched evaluable | correct label | 전체 proposal 대비 correct | matched 중 accuracy | matched + evaluable 중 accuracy |
+|---|---:|---:|---:|---:|---:|---:|
+| IoU ≥ 0.50 | 57 / 240 = 23.8% | 50 | 39 | 16.3% | 68.4% | 78.0% |
+| IoU ≥ 0.75 | 46 / 240 = 19.2% | 41 | 36 | 15.0% | 78.3% | 87.8% |
+
+가장 중요한 해석은 다음이다.
+
+```text
+VLM label 자체는 matched + evaluable proposal에 대해서 꽤 신뢰할 수 있다.
+하지만 전체 open-ended pipeline의 병목은 아직 두 곳에 있다.
+
+1. proposal이 GT와 충분히 맞는 비율
+2. VLM raw label을 LVIS category로 평가 가능하게 만드는 비율
+```
+
+즉 현재 실패의 주된 원인은 “좋은 mask에 대해 Qwen이 무조건 틀린 label을 붙인다”가 아니다.
+
+오히려 IoU ≥ 0.75로 더 엄격하게 맞은 proposal만 보면, matched + evaluable label accuracy는 87.8%까지 올라간다.
+
+이것은 open-ended 확장 가능성 측면에서 긍정적인 신호다.
+
+---
+
+### Label Status별 분석
+
+| label status | proposal 수 | IoU≥0.50 matched | IoU≥0.50 correct | 해석 |
+|---|---:|---:|---:|---|
+| valid_lvis | 80 | 28 | 26 | 가장 신뢰도 높음 |
+| synonym_mapped | 44 | 22 | 13 | 유용하지만 alias mapping 품질 영향 큼 |
+| unknown | 55 | 3 | 0 | 일부는 실제 object인데 VLM이 이름을 포기함 |
+| background | 31 | 0 | 0 | 평가 대상 object가 아니므로 자연스러운 결과 |
+| invalid | 23 | 3 | 0 | 모호하거나 LVIS object category로 매핑하기 어려움 |
+| generic | 4 | 1 | 0 | 너무 일반적인 label |
+| part | 3 | 0 | 0 | object-level GT와 직접 대응되지 않음 |
+
+특히 `valid_lvis` label은 매우 강하다.
+
+```text
+valid_lvis @ IoU >= 0.50:
+  matched: 28
+  correct: 26
+  accuracy: 92.9%
+
+valid_lvis @ IoU >= 0.75:
+  matched: 26
+  correct: 24
+  accuracy: 92.3%
+```
+
+반대로 `unknown`은 55개 중 3개가 IoU≥0.50으로 실제 GT와 매칭되었다.
+즉 unknown 중 일부는 진짜 object proposal이며, 이 경우는 VLM이 object를 보지 못한 것이 아니라 label을 포기한 사례로 볼 수 있다.
+
+이 결과는 향후 prompt escalation을 적용한다면 source_stage가 아니라 `unknown`, `invalid`, `generic` 같은 label status를 trigger로 삼는 편이 더 타당하다는 Phase 15E 결론을 지지한다.
+
+---
+
+### Source/Stage별 분석
+
+| source/stage | proposal 수 | evaluable | IoU≥0.50 matched | IoU≥0.50 correct | matched+evaluable accuracy |
+|---|---:|---:|---:|---:|---:|
+| H1 | 9 | 5 | 2 | 1 | 50.0% |
+| H2 | 4 | 3 | 1 | 1 | 100.0% |
+| H3 | 36 | 17 | 9 | 7 | 87.5% |
+| uniform | 191 | 99 | 45 | 30 | 76.9% |
+
+중요한 발견은 H3이다.
+
+Phase 15C의 작은 표본에서는 H3가 VLM에서 유독 어렵다는 의심이 있었지만, Phase 16의 36개 H3 proposal 기준으로 보면 그 전제는 유지되지 않는다.
+
+```text
+H3 @ IoU >= 0.50:
+  matched: 9
+  correct: 7
+  matched+evaluable accuracy: 87.5%
+```
+
+따라서 현재 근거로는 H3만 별도로 비싼 CoT prompt를 적용할 이유가 약하다.
+H3-specific prompt escalation은 채택하지 않는 것이 맞다.
+
+---
+
+### Phase 16 결론
+
+Phase 16은 open-ended object detection 연결 가능성에 대해 긍정적인 결과를 준다.
+
+핵심 결론:
+
+```text
+1. Qwen red-box label은 좋은 mask + evaluable label 조건에서는 꽤 정확하다.
+2. valid_lvis label의 correctness는 90% 이상으로 높다.
+3. H3 proposal은 VLM 단계에서 특별히 망가지지 않는다.
+4. 현재 병목은 classification correctness 자체보다
+   proposal-GT match rate와 label normalization/evaluable rate에 더 가깝다.
+5. prompt escalation은 source_stage 기준이 아니라
+   unknown/invalid/generic label status 기준으로 재시도하는 편이 더 타당하다.
+```
+
+즉 Phase 16 이후의 open-ended track은 다음 질문으로 넘어갈 수 있다.
+
+```text
+How much of the end-to-end failure comes from masks,
+and how much comes from labels?
+```
+
+이를 위해 다음 단계에서는 proposal-level error taxonomy를 분리하는 것이 필요하다.
+
+```text
+1. good mask + correct label
+2. good mask + wrong label
+3. good mask + non-evaluable label
+4. bad mask + plausible label
+5. bad mask + wrong/non-evaluable label
+```
+
+이 taxonomy가 있어야 open-ended detector로 확장할 때, mask proposal branch를 고쳐야 하는지 VLM labeling/prompt를 고쳐야 하는지 명확히 분리할 수 있다.
+
+---
+
+## Phase 17 — Open-Ended Error Taxonomy 설계
+
+### 목적
+
+Phase 16에서 확인한 가장 중요한 사실은 다음이다.
+
+```text
+좋은 mask + 평가 가능한 label 조건에서는 Qwen label correctness가 높다.
+하지만 전체 proposal 중 GT와 충분히 맞는 proposal 비율과 evaluable label 비율은 아직 제한적이다.
+```
+
+따라서 Phase 17의 목적은 end-to-end open-ended 실패를 하나의 숫자로 뭉개지 않고, 원인을 분리하는 것이다.
+
+Phase 17에서 확인하고자 하는 질문은 다음과 같다.
+
+```text
+실패는 mask proposal 문제인가?
+아니면 VLM label 문제인가?
+아니면 label normalization/evaluable-space 문제인가?
+```
+
+이 질문에 답해야 이후에 WGSM 쪽을 고칠지, postprocess를 고칠지, VLM prompt/normalization을 고칠지 결정할 수 있다.
+
+---
+
+### 제안하는 Error Taxonomy
+
+Phase 16의 proposal-level row를 기준으로 각 proposal을 다음 bucket으로 나눈다.
+
+| bucket | 조건 | 의미 |
+|---|---|---|
+| `good_mask_correct_label` | `best_iou >= T` and evaluable and category correct | open-ended detection 성공 사례 |
+| `good_mask_wrong_label` | `best_iou >= T` and evaluable and category wrong | mask는 맞았지만 VLM/normalization label이 틀린 사례 |
+| `good_mask_nonevaluable_label` | `best_iou >= T` and not evaluable | object는 잡았지만 label이 unknown/invalid/generic/part/background 등으로 평가 불가 |
+| `bad_mask_evaluable_label` | `best_iou < T` and evaluable | label은 그럴듯하지만 proposal mask가 GT와 충분히 맞지 않음 |
+| `bad_mask_nonevaluable_label` | `best_iou < T` and not evaluable | mask와 label 모두 open-ended 평가에 기여하지 못한 사례 |
+
+기본 threshold는 Phase 16과 동일하게 두 개를 사용한다.
+
+```text
+T = 0.50
+T = 0.75
+```
+
+---
+
+### 이 실험에서 보고할 지표
+
+Phase 17은 단순 accuracy가 아니라 원인 분해용 지표를 저장한다.
+
+```text
+1. bucket별 proposal count / ratio
+2. source_stage별 bucket 분포
+3. label_status별 bucket 분포
+4. image별 bucket 분포
+5. best_iou 구간별 label correctness
+6. correct / wrong / non-evaluable 예시 목록
+```
+
+특히 source_stage별로 다음을 확인한다.
+
+```text
+H1/H2/H3/uniform 중 어떤 branch가
+  - 좋은 mask를 많이 만드는지
+  - 좋은 mask를 만들었는데 label이 실패하는지
+  - 애초에 GT와 맞지 않는 proposal을 많이 내는지
+```
+
+이 분석은 H3-specific CoT처럼 source_stage 기준 prompt escalation이 정말 필요한지 다시 판단하는 근거가 된다.
+
+---
+
+### 예상되는 해석 포인트
+
+Phase 16 결과를 보면, 현재 가장 가능성 높은 병목 구조는 다음이다.
+
+```text
+1. valid_lvis label은 매우 정확하다.
+2. H3는 matched + evaluable 조건에서 나쁘지 않다.
+3. unknown/invalid/generic 중 일부는 실제 GT를 덮고 있으므로,
+   prompt escalation은 source_stage가 아니라 label_status 기반이 더 타당하다.
+4. 전체 correct rate가 낮아 보이는 주된 이유는
+   label correctness 자체보다 proposal-GT match rate와 evaluable rate가 섞여 있기 때문이다.
+```
+
+따라서 Phase 17이 성공하면 다음 결론을 더 명확히 말할 수 있다.
+
+```text
+WGSM-SAM의 open-ended 실패는 classification 문제인가,
+proposal 문제인가,
+혹은 label-space normalization 문제인가?
+```
+
+---
+
+### 다음 구현 단위
+
+Phase 17 구현은 새 스크립트 하나로 충분하다.
+
+```text
+WGSM/analyze_openended_error_taxonomy.py
+```
+
+입력:
+
+```text
+Phase 16 by_proposal CSV
+```
+
+출력:
+
+```text
+openended_error_taxonomy_summary.json
+openended_error_taxonomy_by_bucket.csv
+openended_error_taxonomy_by_source_stage.csv
+openended_error_taxonomy_by_label_status.csv
+openended_error_taxonomy_by_image.csv
+openended_error_taxonomy_examples.json
+```
+
+권장 입력 파일:
+
+```text
+SAM evaluation/phase16_openended_correctness_smoke/
+trackA_50img_top5_redbox_phase15e_norm_v2/
+openended_label_correctness_by_proposal.csv
+```
+
+권장 출력 폴더:
+
+```text
+SAM evaluation/phase17_openended_error_taxonomy/
+trackA_50img_top5_redbox_phase15e_norm_v2/
+```
+
+---
+
+### Phase 17 실행 결과
+
+스크립트:
+
+```text
+WGSM/analyze_openended_error_taxonomy.py
+```
+
+실행 입력:
+
+```text
+SAM evaluation/phase16_openended_correctness_smoke/
+trackA_50img_top5_redbox_phase15e_norm_v2/
+openended_label_correctness_by_proposal.csv
+```
+
+실행 출력:
+
+```text
+SAM evaluation/phase17_openended_error_taxonomy/
+trackA_50img_top5_redbox_phase15e_norm_v2/
+```
+
+생성 파일:
+
+```text
+openended_error_taxonomy_summary.json
+openended_error_taxonomy_by_bucket.csv
+openended_error_taxonomy_by_source_stage.csv
+openended_error_taxonomy_by_label_status.csv
+openended_error_taxonomy_by_image.csv
+openended_error_taxonomy_examples.json
+```
+
+---
+
+### Bucket 분해 결과
+
+| IoU 기준 | good mask + correct label | good mask + wrong label | good mask + non-evaluable label | bad mask + evaluable label | bad mask + non-evaluable label |
+|---|---:|---:|---:|---:|---:|
+| IoU ≥ 0.50 | 39 / 240 = 16.3% | 11 / 240 = 4.6% | 7 / 240 = 2.9% | 74 / 240 = 30.8% | 109 / 240 = 45.4% |
+| IoU ≥ 0.75 | 36 / 240 = 15.0% | 5 / 240 = 2.1% | 5 / 240 = 2.1% | 83 / 240 = 34.6% | 111 / 240 = 46.3% |
+
+이 결과는 Phase 16의 해석을 더 명확하게 만든다.
+
+```text
+좋은 mask를 만들었는데 label이 틀린 경우는 전체의 4.6%(IoU≥0.50)뿐이다.
+좋은 mask를 만들었는데 label이 평가 불가능한 경우도 2.9%뿐이다.
+
+반면 bad_mask 계열은 76.3%(IoU≥0.50)를 차지한다.
+```
+
+따라서 현재 open-ended pipeline의 가장 큰 병목은 VLM label correctness 자체보다 mask/proposal coverage 쪽에 더 가깝다.
+
+다만 `bad_mask_evaluable_label`이 30.8%나 된다는 점도 중요하다.
+이는 VLM이 그럴듯한 LVIS label을 붙였지만 proposal mask가 GT와 충분히 맞지 않은 경우다.
+즉 open-ended label만 보면 좋아 보이지만, detection으로 평가하면 실패하는 사례가 많다.
+
+---
+
+### Source/Stage별 taxonomy
+
+| source/stage | proposal 수 | good mask + correct label @0.50 | good mask + wrong label @0.50 | good mask + non-evaluable @0.50 | bad mask 계열 @0.50 |
+|---|---:|---:|---:|---:|---:|
+| H1 | 9 | 1 = 11.1% | 1 = 11.1% | 0 = 0.0% | 7 = 77.8% |
+| H2 | 4 | 1 = 25.0% | 0 = 0.0% | 0 = 0.0% | 3 = 75.0% |
+| H3 | 36 | 7 = 19.4% | 1 = 2.8% | 1 = 2.8% | 27 = 75.0% |
+| uniform | 191 | 30 = 15.7% | 9 = 4.7% | 6 = 3.1% | 146 = 76.4% |
+
+H3는 다시 한 번 특별히 나쁘지 않다.
+
+```text
+H3 good_mask_correct_label @0.50:
+  7 / 36 = 19.4%
+
+uniform good_mask_correct_label @0.50:
+  30 / 191 = 15.7%
+```
+
+표본 수가 다르므로 과도한 결론은 피해야 하지만, 적어도 H3가 VLM/open-ended 단계에서 구조적으로 망가진다는 증거는 없다.
+
+이 결과는 Phase 15D/15E의 결론을 강화한다.
+
+```text
+H3-only selective CoT는 채택하지 않는다.
+```
+
+---
+
+### Label Status별 taxonomy
+
+| label status | proposal 수 | good mask + correct label @0.50 | good mask + wrong label @0.50 | good mask + non-evaluable @0.50 | 핵심 해석 |
+|---|---:|---:|---:|---:|---|
+| valid_lvis | 80 | 26 | 2 | 0 | LVIS label로 직접 나온 경우는 매우 신뢰 가능 |
+| synonym_mapped | 44 | 13 | 9 | 0 | alias mapping은 유용하지만 noise가 더 큼 |
+| unknown | 55 | 0 | 0 | 3 | 일부 unknown은 실제 GT를 덮고 있음 |
+| invalid | 23 | 0 | 0 | 3 | 모호한 label 중에도 실제 object proposal이 있음 |
+| generic | 4 | 0 | 0 | 1 | 너무 일반적인 label은 detection 평가에 부적합 |
+| background | 31 | 0 | 0 | 0 | 대부분 실제 object proposal이 아님 |
+| part | 3 | 0 | 0 | 0 | object-level LVIS GT와 대응되지 않음 |
+
+`valid_lvis`는 매우 좋은 상태다.
+
+```text
+valid_lvis:
+  good_mask_correct_label = 26
+  good_mask_wrong_label   = 2
+```
+
+반면 `synonym_mapped`는 좋은 mask를 가진 경우에도 wrong label이 9개 발생했다.
+따라서 다음 normalization 개선은 무작정 alias를 늘리는 것이 아니라,
+ambiguous alias를 더 조심스럽게 다루는 방향이어야 한다.
+
+---
+
+### Phase 17 결론
+
+Phase 17은 open-ended 실패 원인을 처음으로 분리했다.
+
+핵심 결론:
+
+```text
+1. VLM label correctness는 좋은 mask + evaluable label 조건에서 꽤 높다.
+2. 전체 실패의 가장 큰 덩어리는 bad_mask 계열이다.
+3. H3는 open-ended 단계에서 특별히 나쁘지 않다.
+4. valid_lvis label은 매우 신뢰할 수 있다.
+5. synonym_mapped label은 유용하지만, alias noise를 별도로 관리해야 한다.
+6. unknown/invalid/generic 중 일부는 좋은 mask를 포함하므로,
+   prompt 재시도는 source_stage가 아니라 label_status 기반으로 설계하는 것이 맞다.
+```
+
+따라서 다음 실험은 다음 두 갈래 중 하나가 합리적이다.
+
+```text
+A. mask/proposal 쪽 개선:
+   bad_mask 계열을 줄이기 위한 proposal allocation/postprocess 개선
+
+B. label 쪽 선택적 개선:
+   good_mask + non-evaluable label만 대상으로 prompt retry 또는 normalization 개선
+```
+
+현재 비중만 보면 우선순위는 A가 더 높다.
+다만 open-ended bridge의 완성도를 빠르게 올리려면 B를 작은 비용으로 먼저 해볼 수도 있다.

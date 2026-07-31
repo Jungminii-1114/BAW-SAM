@@ -1,0 +1,11 @@
+threshold,bucket,count,rate
+0.5,good_mask_correct_label,39,0.1625
+0.5,good_mask_wrong_label,11,0.04583333333333333
+0.5,good_mask_nonevaluable_label,7,0.029166666666666667
+0.5,bad_mask_evaluable_label,74,0.30833333333333335
+0.5,bad_mask_nonevaluable_label,109,0.45416666666666666
+0.75,good_mask_correct_label,36,0.15
+0.75,good_mask_wrong_label,5,0.020833333333333332
+0.75,good_mask_nonevaluable_label,5,0.020833333333333332
+0.75,bad_mask_evaluable_label,83,0.3458333333333333
+0.75,bad_mask_nonevaluable_label,111,0.4625

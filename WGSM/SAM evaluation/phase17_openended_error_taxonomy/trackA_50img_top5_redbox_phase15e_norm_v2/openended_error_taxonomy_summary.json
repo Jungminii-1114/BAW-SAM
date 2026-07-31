@@ -1,0 +1,67 @@
+{
+  "input": "/home/ljm/Documents/Codex/remote/Jungmin/WGSM/SAM evaluation/phase16_openended_correctness_smoke/trackA_50img_top5_redbox_phase15e_norm_v2/openended_label_correctness_by_proposal.csv",
+  "output_dir": "/home/ljm/Documents/Codex/remote/Jungmin/WGSM/SAM evaluation/phase17_openended_error_taxonomy/trackA_50img_top5_redbox_phase15e_norm_v2",
+  "proposal_count": 240,
+  "thresholds": [
+    0.5,
+    0.75
+  ],
+  "evaluable_label_count": 124,
+  "label_status_counts": {
+    "synonym_mapped": 44,
+    "valid_lvis": 80,
+    "background": 31,
+    "unknown": 55,
+    "part": 3,
+    "generic": 4,
+    "invalid": 23
+  },
+  "source_stage_bucket_counts": {
+    "H2": 4,
+    "H1": 9,
+    "uniform": 191,
+    "H3": 36
+  },
+  "by_threshold": {
+    "0.50": {
+      "matched_count": 57,
+      "matched_rate": 0.2375,
+      "correct_count": 39,
+      "correct_rate_over_all": 0.1625,
+      "bucket_counts": {
+        "good_mask_correct_label": 39,
+        "good_mask_wrong_label": 11,
+        "good_mask_nonevaluable_label": 7,
+        "bad_mask_evaluable_label": 74,
+        "bad_mask_nonevaluable_label": 109
+      },
+      "bucket_rates": {
+        "good_mask_correct_label": 0.1625,
+        "good_mask_wrong_label": 0.04583333333333333,
+        "good_mask_nonevaluable_label": 0.029166666666666667,
+        "bad_mask_evaluable_label": 0.30833333333333335,
+        "bad_mask_nonevaluable_label": 0.45416666666666666
+      }
+    },
+    "0.75": {
+      "matched_count": 46,
+      "matched_rate": 0.19166666666666668,
+      "correct_count": 36,
+      "correct_rate_over_all": 0.15,
+      "bucket_counts": {
+        "good_mask_correct_label": 36,
+        "good_mask_wrong_label": 5,
+        "good_mask_nonevaluable_label": 5,
+        "bad_mask_evaluable_label": 83,
+        "bad_mask_nonevaluable_label": 111
+      },
+      "bucket_rates": {
+        "good_mask_correct_label": 0.15,
+        "good_mask_wrong_label": 0.020833333333333332,
+        "good_mask_nonevaluable_label": 0.020833333333333332,
+        "bad_mask_evaluable_label": 0.3458333333333333,
+        "bad_mask_nonevaluable_label": 0.4625
+      }
+    }
+  }
+}
