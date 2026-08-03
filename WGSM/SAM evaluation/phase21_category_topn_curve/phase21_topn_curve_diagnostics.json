@@ -1,0 +1,24 @@
+{
+  "phase": 21,
+  "purpose": "Category Top-N cost/performance curve with fixed proposals and mappings.",
+  "top_n_values": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "variants": [
+    "DenseGrid-128",
+    "UniformOnly-128",
+    "Hybrid-M32-raw-u0.75",
+    "Hybrid-M32-rank_percentile-u0.75"
+  ],
+  "max_dets": 300,
+  "metric_units": "percentage points",
+  "integrity": {
+    "all_metric_files_present": true,
+    "source_proposal_counts_invariant_across_top_n": true,
+    "per_image_category_counts_are_exact_top_n_multiples": true,
+    "mapped_image_sets_invariant_across_top_n": true
+  }
+}
