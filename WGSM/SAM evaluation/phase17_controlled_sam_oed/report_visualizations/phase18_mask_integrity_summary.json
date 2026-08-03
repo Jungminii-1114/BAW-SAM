@@ -1,0 +1,80 @@
+{
+  "top_n": {
+    "1": {
+      "DenseGrid-128": {
+        "mapped_prediction_count": 9148,
+        "segmentation_prediction_count": 9148,
+        "mask_files_loaded": 389,
+        "encoded_source_mask_count": 9148,
+        "bbox_mismatch_count": 0,
+        "area_mismatch_count": 0,
+        "shape_mismatch_count": 0
+      },
+      "UniformOnly-128": {
+        "mapped_prediction_count": 9189,
+        "segmentation_prediction_count": 9189,
+        "mask_files_loaded": 389,
+        "encoded_source_mask_count": 9189,
+        "bbox_mismatch_count": 0,
+        "area_mismatch_count": 0,
+        "shape_mismatch_count": 0
+      },
+      "Hybrid-M32-raw-u0.75": {
+        "mapped_prediction_count": 9740,
+        "segmentation_prediction_count": 9740,
+        "mask_files_loaded": 389,
+        "encoded_source_mask_count": 9740,
+        "bbox_mismatch_count": 0,
+        "area_mismatch_count": 0,
+        "shape_mismatch_count": 0
+      },
+      "Hybrid-M32-rank_percentile-u0.75": {
+        "mapped_prediction_count": 9728,
+        "segmentation_prediction_count": 9728,
+        "mask_files_loaded": 389,
+        "encoded_source_mask_count": 9728,
+        "bbox_mismatch_count": 0,
+        "area_mismatch_count": 0,
+        "shape_mismatch_count": 0
+      }
+    },
+    "3": {
+      "DenseGrid-128": {
+        "mapped_prediction_count": 27444,
+        "segmentation_prediction_count": 27444,
+        "mask_files_loaded": 389,
+        "encoded_source_mask_count": 9148,
+        "bbox_mismatch_count": 0,
+        "area_mismatch_count": 0,
+        "shape_mismatch_count": 0
+      },
+      "UniformOnly-128": {
+        "mapped_prediction_count": 27567,
+        "segmentation_prediction_count": 27567,
+        "mask_files_loaded": 389,
+        "encoded_source_mask_count": 9189,
+        "bbox_mismatch_count": 0,
+        "area_mismatch_count": 0,
+        "shape_mismatch_count": 0
+      },
+      "Hybrid-M32-raw-u0.75": {
+        "mapped_prediction_count": 29220,
+        "segmentation_prediction_count": 29220,
+        "mask_files_loaded": 389,
+        "encoded_source_mask_count": 9740,
+        "bbox_mismatch_count": 0,
+        "area_mismatch_count": 0,
+        "shape_mismatch_count": 0
+      },
+      "Hybrid-M32-rank_percentile-u0.75": {
+        "mapped_prediction_count": 29184,
+        "segmentation_prediction_count": 29184,
+        "mask_files_loaded": 389,
+        "encoded_source_mask_count": 9728,
+        "bbox_mismatch_count": 0,
+        "area_mismatch_count": 0,
+        "shape_mismatch_count": 0
+      }
+    }
+  }
+}

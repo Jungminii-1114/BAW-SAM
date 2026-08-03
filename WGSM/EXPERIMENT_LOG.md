@@ -7358,3 +7358,662 @@ SAM evaluation/phase17_controlled_sam_oed/
 ```text
 WGSM/visualize_phase17_controlled_results.py
 ```
+
+---
+
+## Phase 18 — Official LVIS Segmentation AP/AR
+
+실행일: 2026-08-03
+
+### 1. 실험 목적
+
+Phase 17B에서는 동일한 Phase 14 proposal을 재사용하여 4개 point-selection variant의
+open-ended detection 성능을 official LVIS `bbox` AP/AR로 비교했다.
+
+그러나 BAW-SAM의 핵심 연구 대상은 bounding box detector가 아니라 다음 파이프라인이다.
+
+```text
+point selection
+  → SAM point prompt
+  → segmentation mask proposal
+  → open-ended category labeling
+```
+
+따라서 bbox 평가만으로는 다음 질문에 답할 수 없다.
+
+> WGSM이 생성한 point prompt의 이득이 실제 pixel-level segmentation mask 평가에서도 유지되는가?
+
+Box는 mask의 외접 사각형만 사용하므로 경계 품질, 구멍, 얇은 구조, 부분적 누락을 직접 평가하지 않는다.
+Phase 18의 목적은 Phase 14에서 저장한 원본 SAM mask를 다시 복원하고,
+official LVIS segmentation evaluator를 통해 `segm` AP/AR을 계산하는 것이다.
+
+Phase 18에서 확인하고자 한 구체적인 질문은 다음과 같다.
+
+```text
+1. Bbox에서 1위였던 Hybrid-M32-raw-u0.75가 mask AP에서도 1위인가?
+2. Raw와 rank-percentile의 차이는 mask 평가에서도 유지되는가?
+3. WGSM의 small/medium/large trade-off는 pixel-level 평가에서 어떻게 변하는가?
+4. Category top-N=3의 개선이 segmentation 평가에서도 반복되는가?
+5. Phase 17B bbox 결과가 mask 성능을 왜곡한 proxy였는가?
+```
+
+---
+
+### 2. 최초 실행 오류와 수정
+
+최초 실행에서는 mask prediction JSON 생성까지 정상 완료됐지만 official LVIS evaluator의
+`accumulate()` 단계에서 다음 오류가 발생했다.
+
+```text
+AttributeError: module 'numpy' has no attribute 'float'
+```
+
+원인은 프로젝트의 mask 변환 코드가 아니었다.
+설치된 `lvis==0.5.3` 내부 구현이 누적 true-positive 배열을 변환할 때 deprecated alias인
+`np.float`를 사용하고 있었고, 현재 NumPy에서는 이 alias가 제거됐기 때문이다.
+
+```python
+tp_sum = np.cumsum(tps, axis=1).astype(dtype=np.float)
+```
+
+평가 알고리즘이나 dtype 의미를 바꾸지 않고 호환성만 복원하기 위해 evaluator entrypoint에
+다음 compatibility alias를 추가했다.
+
+```python
+if not hasattr(np, "float"):
+    np.float = float
+```
+
+이 수정은 builtin `float`를 가리키게 할 뿐 precision/recall 계산식, matching, IoU threshold,
+category ordering에는 영향을 주지 않는다.
+
+수정 후 8개 평가 조건이 모두 완료됐고, log 전체에서 Traceback과 evaluation failure가 사라졌다.
+
+---
+
+### 3. Mask provenance 복원 계약
+
+Phase 17B의 mapped prediction JSON에는 bbox와 category/score가 들어 있지만 segmentation은 없었다.
+Phase 18에서는 Qwen prediction에 유지된 provenance를 통해 원본 SAM mask로 돌아간다.
+
+```text
+Qwen prediction
+  → variant
+  → image_id
+  → original_mask_index
+  → Phase 14 run_dir / variant / image_id / masks.npz
+  → 원본 bool mask
+  → COCO compressed RLE
+  → LVIS category_id + fused score
+  → LVISEval(iou_type="segm")
+```
+
+Mask는 `pycocotools.mask.encode()`가 요구하는 Fortran-order 배열로 변환한 뒤 compressed RLE로 저장했다.
+
+```python
+mask_rle = mask_utils.encode(np.asfortranarray(mask.astype(np.uint8)))
+```
+
+JSON serialization을 위해 RLE의 byte `counts`는 ASCII string으로 변환했다.
+
+복원 과정에서 다음 세 가지 독립 검사를 수행했다.
+
+```text
+bbox check  : 복원 mask에서 계산한 bbox와 기존 mapped bbox가 일치하는가?
+area check  : RLE area와 source mask의 foreground pixel 수가 일치하는가?
+shape check : 복원 mask의 (H, W)가 원본 이미지 shape와 일치하는가?
+```
+
+이 검사는 prediction 개수만 맞는지를 보는 것이 아니라,
+각 category prediction이 실제로 올바른 source mask와 다시 연결됐는지를 검증한다.
+
+---
+
+### 4. 평가 조건
+
+Phase 17B와 동일한 controlled 조건을 유지했다.
+
+| 항목 | 설정 |
+|---|---|
+| 평가 이미지 | LVIS-valid Phase 14 subset 389장 |
+| LVIS GT instance | 4,155 |
+| point budget | 128 / image |
+| SAM checkpoint | SAM 2.1 Large |
+| SAM inference | 동일 point-prompt batched inference |
+| Postprocessor | 동일 `PostprocessConfig` |
+| VLM | Qwen3-VL-4B-Instruct, red-box prompt |
+| category mapping | CLIP ViT-L/14 → LVIS 1,203 categories |
+| score fusion | CLIP × SAM × VLM product |
+| proposal regime | top-all |
+| category hypothesis | top-N=1, top-N=3 |
+| official evaluator | `LVISEval(iou_type="segm")` |
+| max detections | 300 / image |
+
+비교 variant:
+
+```text
+DenseGrid-128
+UniformOnly-128
+Hybrid-M32-raw-u0.75
+Hybrid-M32-rank_percentile-u0.75
+```
+
+평가 matrix는 `4 variants × 2 category top-N = 8 runs`다.
+
+---
+
+### 5. 무결성 진단
+
+#### Top-N=1
+
+| Variant | Qwen predictions | valid source masks | segm predictions | mask files | bbox mismatch | area mismatch | shape mismatch |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 13,622 | 9,148 | 9,148 | 389 | 0 | 0 | 0 |
+| UniformOnly-128 | 14,077 | 9,189 | 9,189 | 389 | 0 | 0 | 0 |
+| Hybrid-M32-raw-u0.75 | 15,596 | 9,740 | 9,740 | 389 | 0 | 0 | 0 |
+| Hybrid-M32-rank-u0.75 | 15,600 | 9,728 | 9,728 | 389 | 0 | 0 | 0 |
+
+#### Top-N=3
+
+| Variant | encoded source masks | segm predictions | 배수 | bbox mismatch | area mismatch | shape mismatch |
+|---|---:|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 9,148 | 27,444 | 3.0× | 0 | 0 | 0 |
+| UniformOnly-128 | 9,189 | 27,567 | 3.0× | 0 | 0 | 0 |
+| Hybrid-M32-raw-u0.75 | 9,740 | 29,220 | 3.0× | 0 | 0 | 0 |
+| Hybrid-M32-rank-u0.75 | 9,728 | 29,184 | 3.0× | 0 | 0 | 0 |
+
+Top-N=3에서는 새로운 mask를 세 배 생성하지 않는다.
+동일한 source mask에 LVIS category hypothesis 세 개를 각각 prediction으로 방출하기 때문에
+segmentation prediction 수가 정확히 세 배가 된다.
+
+모든 mismatch가 0이라는 결과는 다음을 의미한다.
+
+```text
+original_mask_index 보존 정상
+variant/image 경로 해석 정상
+RLE encoding 정상
+mask와 category score의 순서 정합성 정상
+```
+
+따라서 이후 성능 차이를 mask 복원 버그로 설명할 근거가 없다.
+
+---
+
+### 6. Segmentation 평가 지표
+
+#### Mask AP
+
+Official segmentation AP는 prediction RLE와 GT segmentation 사이의 mask IoU를 사용한다.
+
+$$
+IoU_{mask}(P,G)=\frac{|P\cap G|}{|P\cup G|}
+$$
+
+$$
+AP_{segm}=\frac{1}{10}\sum_{t\in\{0.50,0.55,\ldots,0.95\}} AP_t
+$$
+
+`AP50`은 mask IoU 0.50, `AP75`는 mask IoU 0.75에서 계산한다.
+
+#### Size-stratified AP/AR
+
+```text
+APs / ARs : small object
+APm / ARm : medium object
+APl / ARl : large object
+```
+
+Small object는 foreground pixel 수가 적어 몇 픽셀의 경계·위치 오차에도 IoU가 크게 변한다.
+따라서 mask APs는 bbox APs보다 더 엄격한 small-object segmentation 지표다.
+
+#### Frequency-stratified AP
+
+```text
+APr : rare categories
+APc : common categories
+APf : frequent categories
+```
+
+현재 subset에는 rare category가 6개, rare instance가 27개뿐이므로 `APr`은 주 지표로 사용하지 않는다.
+
+#### AR@300
+
+`AR@300`은 이미지당 최대 300개의 class-aware segmentation prediction을 허용한 평균 recall이다.
+Top-N=3에서 AR이 증가하는 것은 새로운 geometry가 추가됐기 때문이 아니라,
+동일 mask가 정답 category를 hypothesis 안에 포함할 확률이 증가했기 때문이다.
+
+---
+
+### 7. 전체 Mask AP 결과
+
+![Phase 18 official mask AP overview](<SAM evaluation/phase17_controlled_sam_oed/report_visualizations/phase18_mask_ap_overview.png>)
+
+그래프는 top-all proposal에서 category top-N=1과 top-N=3을 비교한다.
+두 조건 모두 `Hybrid-M32-raw-u0.75`가 AP, AP50, AP75 전체 1위다.
+
+---
+
+### 8. Top-N=1 결과
+
+| Variant | AP | AP50 | AP75 | APs | APm | APl | AR@300 | ARs | ARm | ARl |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 13.695 | 17.098 | 14.922 | 1.881 | 24.500 | 33.242 | 17.655 | 1.877 | 26.718 | 42.347 |
+| UniformOnly-128 | 13.932 | 17.396 | 15.005 | 1.906 | **24.880** | 32.970 | 17.789 | 1.927 | 26.953 | 42.438 |
+| **Hybrid-M32-raw-u0.75** | **14.488** | **18.088** | **15.471** | **2.643** | 24.487 | 34.285 | **18.741** | **2.983** | **26.969** | **44.989** |
+| Hybrid-M32-rank-u0.75 | 14.269 | 17.810 | 15.335 | 2.504 | 24.223 | **34.426** | 18.592 | 2.814 | 26.701 | 44.737 |
+
+#### Raw Hybrid vs Uniform
+
+| 지표 | Raw | Uniform | 절대 차이 | 상대 변화 |
+|---|---:|---:|---:|---:|
+| AP | 14.488 | 13.932 | +0.556%p | +4.0% |
+| AP50 | 18.088 | 17.396 | +0.692%p | +4.0% |
+| AP75 | 15.471 | 15.005 | +0.467%p | +3.1% |
+| APs | 2.643 | 1.906 | +0.736%p | **+38.6%** |
+| APm | 24.487 | 24.880 | -0.393%p | -1.6% |
+| APl | 34.285 | 32.970 | +1.315%p | +4.0% |
+| AR@300 | 18.741 | 17.789 | +0.953%p | +5.4% |
+
+가장 큰 상대 이득은 small mask AP에서 나온다.
+절대 APs 자체는 여전히 낮지만, 고정 budget에서 Uniform 대비 약 38.6% 증가했다.
+
+Medium AP는 Uniform이 0.393%p 높다.
+그러나 medium AR에서는 Raw가 26.969, Uniform이 26.953으로 사실상 동률이다.
+이는 Raw가 medium GT를 찾는 수 자체는 유지하지만, confidence ordering 또는 category correctness가
+precision 측면에서 소폭 불리할 가능성을 시사한다.
+
+Large object에서는 Hybrid 계열이 분명히 우세하다.
+Rank가 APl 34.426으로 가장 높지만 Raw가 ARl 44.989로 가장 높고,
+전체 AP/AR도 Raw가 우세하다.
+
+---
+
+### 9. Top-N=3 결과
+
+| Variant | AP | AP50 | AP75 | APs | APm | APl | AR@300 | ARs | ARm | ARl |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 15.705 | 19.827 | 16.997 | 2.552 | **28.426** | 37.188 | 21.042 | 2.745 | **31.877** | 49.325 |
+| UniformOnly-128 | 15.610 | 19.806 | 16.580 | 2.285 | 27.799 | 37.294 | 20.717 | 2.347 | 31.099 | 50.102 |
+| **Hybrid-M32-raw-u0.75** | **16.474** | **20.744** | **17.379** | **3.348** | 27.617 | 39.042 | **21.941** | **3.725** | 30.887 | **52.535** |
+| Hybrid-M32-rank-u0.75 | 16.251 | 20.478 | 17.222 | 3.266 | 27.392 | **39.186** | 21.832 | 3.646 | 30.681 | 52.283 |
+
+#### Raw Hybrid vs Uniform
+
+| 지표 | Raw | Uniform | 절대 차이 | 상대 변화 |
+|---|---:|---:|---:|---:|
+| AP | 16.474 | 15.610 | +0.864%p | +5.5% |
+| AP50 | 20.744 | 19.806 | +0.939%p | +4.7% |
+| AP75 | 17.379 | 16.580 | +0.799%p | +4.8% |
+| APs | 3.348 | 2.285 | +1.063%p | **+46.5%** |
+| APm | 27.617 | 27.799 | -0.182%p | -0.7% |
+| APl | 39.042 | 37.294 | +1.748%p | +4.7% |
+| AR@300 | 21.941 | 20.717 | +1.224%p | +5.9% |
+
+Top-N=3에서도 small/large 이득과 medium trade-off가 반복된다.
+이는 Top-N=1의 패턴이 특정 category 후보 하나의 우연으로 생긴 것이 아님을 보여준다.
+
+DenseGrid가 medium AP/AR 1위라는 점도 중요하다.
+규칙적인 spatial coverage가 medium object에 여전히 강한 baseline이라는 뜻이며,
+WGSM이 모든 size bucket에서 일괄 우세하다고 주장해서는 안 된다.
+
+---
+
+### 10. Object-size별 결과
+
+![Phase 18 mask size-stratified metrics](<SAM evaluation/phase17_controlled_sam_oed/report_visualizations/phase18_mask_size_stratified_metrics.png>)
+
+Size별 패턴을 정리하면 다음과 같다.
+
+#### Small
+
+```text
+Raw Hybrid가 Top-N=1/3 모두 APs와 ARs 1위
+Top-N=3 APs: Raw 3.348 vs Uniform 2.285
+```
+
+절대 성능은 낮다.
+이는 Phase 14의 2,421개 small GT와 dense-small subset에서 확인한 어려움이
+open-ended segmentation 단계에서도 계속 병목임을 뜻한다.
+
+#### Medium
+
+```text
+Top-N=1 APm : Uniform 1위
+Top-N=3 APm/ARm : DenseGrid 1위
+```
+
+Medium object는 object-aware weighted prompt보다 규칙적인 공간 coverage에서 이득을 보는 경향이 있다.
+향후 WGSM을 개선할 때 uniform budget을 과도하게 줄이면 medium 성능이 먼저 손상될 수 있다.
+
+#### Large
+
+```text
+APl : Rank가 근소하게 1위
+ARl : Raw가 1위
+Hybrid 두 variant가 Dense/Uniform보다 일관되게 높음
+```
+
+Large mask는 한 개의 좋은 prompt가 전체 object mask를 안정적으로 복원하기 쉬우며,
+WGSM의 region-aware point가 이 조건에서 유리하게 작동한 것으로 해석된다.
+
+---
+
+### 11. Top-N=3의 효과와 비용
+
+| Variant | AP 증가 | AP50 증가 | AP75 증가 | AR@300 증가 |
+|---|---:|---:|---:|---:|
+| DenseGrid-128 | +2.010%p | +2.728%p | +2.074%p | +3.388%p |
+| UniformOnly-128 | +1.678%p | +2.409%p | +1.576%p | +2.928%p |
+| Hybrid-M32-raw-u0.75 | +1.986%p | +2.656%p | +1.908%p | +3.199%p |
+| Hybrid-M32-rank-u0.75 | +1.983%p | +2.668%p | +1.887%p | +3.239%p |
+
+모든 variant에서 Top-N=3이 AP와 AR을 높였다.
+따라서 proposal geometry뿐 아니라 category ambiguity도 end-to-end 병목이라는 결론이 mask 평가에서도 유지된다.
+
+하지만 다음 budget 차이를 반드시 함께 보고해야 한다.
+
+```text
+Raw Top-N=1 segmentation predictions :  9,740
+Raw Top-N=3 segmentation predictions : 29,220
+```
+
+SAM query 수와 unique mask 수는 그대로지만 category-conditioned detection 수가 세 배다.
+따라서 Top-N=3의 약 2 AP 개선을 point-selection 개선으로 귀속하면 안 된다.
+
+---
+
+### 12. Bbox 결과와 Mask 결과 비교
+
+![Phase 18 bbox and mask metrics side by side](<SAM evaluation/phase17_controlled_sam_oed/report_visualizations/phase18_bbox_vs_mask_side_by_side.png>)
+
+위 그래프는 **동일한 prediction과 동일한 category score**를 사용한 상태에서
+평가 geometry만 bbox IoU와 mask IoU로 바꿔 절대 지표를 나란히 보여준다.
+
+```text
+1행 : category Top-N=1
+2행 : category Top-N=3
+열  : AP, AP50, AP75, AR@300
+파랑: official LVIS bbox metric
+초록: official LVIS segmentation metric
+```
+
+이 그림의 목적은 mask가 bbox보다 무조건 높거나 낮은지를 판정하는 것이 아니라,
+variant ranking과 Top-N 효과가 두 평가 방식에서 일관되는지 확인하는 것이다.
+
+![Phase 18 mask vs bbox delta](<SAM evaluation/phase17_controlled_sam_oed/report_visualizations/phase18_mask_vs_bbox_delta.png>)
+
+Heatmap의 값은 `mask metric - bbox metric`의 percentage-point 차이다.
+
+#### 전체 AP
+
+| Variant | Top-N=1 차이 | Top-N=3 차이 |
+|---|---:|---:|
+| DenseGrid-128 | -0.430%p | -0.492%p |
+| UniformOnly-128 | -0.339%p | -0.376%p |
+| Hybrid-M32-raw-u0.75 | **-0.122%p** | **-0.148%p** |
+| Hybrid-M32-rank-u0.75 | -0.218%p | -0.230%p |
+
+Raw Hybrid는 bbox AP와 mask AP의 차이가 가장 작다.
+
+```text
+Top-N=1 : bbox 14.610 → mask 14.488
+Top-N=3 : bbox 16.622 → mask 16.474
+```
+
+따라서 Phase 17B에서 Raw를 1위로 선택한 결론은 box proxy의 착시가 아니다.
+
+#### IoU threshold별 변화
+
+대부분의 variant에서 다음 패턴이 반복된다.
+
+```text
+Mask AP50 : bbox보다 약 0.8~1.1%p 낮음
+Mask AP75 : bbox보다 약 0.2~0.5%p 높음
+```
+
+이는 mask 평가가 loose overlap에서는 더 엄격하지만,
+경계가 잘 맞는 prediction은 높은 IoU 구간에서 경쟁력이 있음을 시사한다.
+
+다만 bbox IoU와 mask IoU는 서로 다른 geometry를 비교하므로
+이 차이를 곧바로 "SAM 경계가 0.5%p 개선됐다"라고 해석하면 안 된다.
+이 분석의 핵심은 절대 차이보다 variant ordering과 size별 방향성이 유지되는지다.
+
+#### Size별 변화
+
+```text
+Small : mask가 bbox보다 일관되게 낮음
+Medium: mask가 대체로 높음, Hybrid에서 +0.9~1.8%p
+Large : Top-N=1 Hybrid에서 +0.6~0.8%p
+```
+
+Small mask는 작은 위치·경계 오차에도 IoU가 크게 감소한다.
+반면 medium/large object에서는 SAM mask의 형태 정보가 bbox보다 높은 IoU matching에 기여한다.
+
+---
+
+### 13. Frequency별 Mask AP
+
+| Top-N | Variant | APr | APc | APf |
+|---:|---|---:|---:|---:|
+| 1 | DenseGrid-128 | 23.333 | 8.233 | 14.677 |
+| 1 | UniformOnly-128 | **25.000** | 10.031 | 14.549 |
+| 1 | Hybrid-M32-raw-u0.75 | 14.167 | **10.857** | **15.277** |
+| 1 | Hybrid-M32-rank-u0.75 | 14.167 | 10.739 | 15.031 |
+| 3 | DenseGrid-128 | 23.333 | 9.126 | 16.968 |
+| 3 | UniformOnly-128 | **25.000** | 11.251 | 16.360 |
+| 3 | Hybrid-M32-raw-u0.75 | 14.167 | **12.582** | **17.359** |
+| 3 | Hybrid-M32-rank-u0.75 | 14.167 | 12.464 | 17.110 |
+
+Hybrid Raw는 common/frequent category에서 가장 높지만 rare AP는 낮다.
+그러나 현재 rare category는 6개, instance는 27개뿐이므로 한두 category의 성공 여부가 APr을 크게 바꾼다.
+
+따라서 다음과 같은 주장은 금지한다.
+
+```text
+"Uniform이 rare category에서 본질적으로 우세하다"
+```
+
+이 결론을 내려면 rare/common/frequent를 의도적으로 균형화한 random held-out subset이 필요하다.
+
+---
+
+### 14. Raw와 Rank의 최종 비교
+
+#### Top-N=1
+
+```text
+Raw AP  : 14.488
+Rank AP : 14.269
+difference: Raw +0.219%p
+```
+
+#### Top-N=3
+
+```text
+Raw AP  : 16.474
+Rank AP : 16.251
+difference: Raw +0.223%p
+```
+
+Raw가 AP/AP50/AP75, overall AR, small AR, large AR에서 우세하다.
+Rank는 large AP에서만 약 0.14%p 앞선다.
+
+이 결과는 Phase 17B의 다음 해석과 일치한다.
+
+```text
+top-5 제한 regime에서는 Rank가 첫 proposal 선택에 도움
+top-all 최종 regime에서는 Raw가 단순하고 더 안정적
+```
+
+Raw와 Rank의 차이는 작지만 top-N=1과 top-N=3에서 거의 같은 크기와 방향으로 반복된다.
+따라서 현재 대표 variant는 계속 `Hybrid-M32-raw-u0.75`로 유지한다.
+
+---
+
+### 15. 핵심 결론
+
+#### 확인된 결론
+
+1. **WGSM의 이득은 bbox뿐 아니라 official LVIS segmentation AP/AR에서도 유지된다.**
+2. `Hybrid-M32-raw-u0.75`가 Top-N=1과 Top-N=3 모두 전체 mask AP/AR 1위다.
+3. Raw Hybrid는 Uniform 대비 small mask AP를 상대적으로 약 39~47% 개선한다.
+4. Hybrid의 large-object 우세도 mask 평가에서 유지된다.
+5. Medium object에서는 DenseGrid/Uniform이 여전히 강하며, WGSM이 모든 size에서 우세하지는 않다.
+6. Category Top-N=3은 모든 variant를 개선하지만 prediction hypothesis budget을 세 배 사용한다.
+7. Raw와 Rank의 최종 mask AP 차이는 작지만 두 Top-N 조건에서 일관되게 Raw 방향이다.
+
+#### 현재 공식 대표 설정
+
+```text
+Point selection : Hybrid-M32-raw-u0.75
+Proposal regime : top-all after postprocess
+Score fusion    : CLIP × SAM × VLM product
+Category budget : top-N=1 for strict comparison
+Optional upper bound / expanded category budget : top-N=3
+```
+
+Strict category budget 기준:
+
+```text
+Mask AP     = 14.488
+Mask AP50   = 18.088
+Mask AP75   = 15.471
+Mask AR@300 = 18.741
+```
+
+Expanded Top-N=3 기준:
+
+```text
+Mask AP     = 16.474
+Mask AP50   = 20.744
+Mask AP75   = 17.379
+Mask AR@300 = 21.941
+```
+
+---
+
+### 16. 한계와 해석 주의사항
+
+#### 16.1 통계적 유의성
+
+Raw와 Uniform의 Top-N=1 AP 차이는 0.556%p,
+Raw와 Rank의 차이는 0.219%p다.
+방향은 일관되지만 confidence interval은 아직 계산하지 않았다.
+
+#### 16.2 Subset 편향
+
+389장은 LVIS val의 seeded stratified random sample이 아니다.
+특히 rare-category 대표성이 매우 약하다.
+
+#### 16.3 Top-N budget
+
+Top-N=3은 point/mask budget은 동일하지만 category-conditioned prediction 수가 세 배다.
+Strict controlled comparison의 주 결과는 Top-N=1로 두고 Top-N=3은 expanded category-budget 결과로 분리해야 한다.
+
+#### 16.4 Small-object 절대 성능
+
+Hybrid가 baseline보다 상대적으로 좋아졌어도 APs 2.6~3.3은 낮다.
+따라서 small-object 문제를 해결했다고 주장할 수 없다.
+
+#### 16.5 Open-ended pipeline의 복합 병목
+
+Mask AP는 다음 요소가 모두 결합된 결과다.
+
+```text
+point placement
+SAM mask geometry
+postprocess
+VLM free-form label
+CLIP-to-LVIS mapping
+confidence ranking
+```
+
+성능 변화 전체를 point selection 하나에만 귀속하지 않고,
+Phase 17A error taxonomy와 함께 해석해야 한다.
+
+---
+
+### 17. 다음 단계
+
+우선순위:
+
+```text
+1. image-paired bootstrap confidence interval
+2. proposal budget K={1,3,5,10,20,30,all} curve의 mask AP/AR 확장
+3. category top-N={1,2,3,4} curve
+4. random held-out LVIS 1,000-image evaluation
+5. small-object 전용 prompt allocation 개선
+6. targeted unknown recovery
+7. SAM automatic mask generator external baseline
+```
+
+가장 먼저 해야 할 것은 paired bootstrap이다.
+Raw–Uniform과 Raw–Rank의 차이가 image sampling에 대해 안정적인지 확인해야 한다.
+
+---
+
+### 18. 결과물과 재현 경로
+
+Evaluator:
+
+```text
+WGSM/evaluate_phase17_lvis_mask_ap.py
+```
+
+Batch runner:
+
+```text
+WGSM/run_phase18_lvis_mask_ap.sh
+```
+
+결과 폴더:
+
+```text
+SAM evaluation/phase17_controlled_sam_oed/eval_lvis_mask/
+├── topall_product_topn1/
+│   ├── DenseGrid-128/
+│   ├── UniformOnly-128/
+│   ├── Hybrid-M32-raw-u0.75/
+│   └── Hybrid-M32-rank_percentile-u0.75/
+└── topall_product_topn3/
+    ├── DenseGrid-128/
+    ├── UniformOnly-128/
+    ├── Hybrid-M32-raw-u0.75/
+    └── Hybrid-M32-rank_percentile-u0.75/
+```
+
+각 폴더의 핵심 산출물:
+
+```text
+*_mask_metrics.json
+*_mask_diagnostics.json
+*_mask_per_category_ap.csv
+eval_stdout.log
+```
+
+대용량 재생성 가능 산출물:
+
+```text
+*_lvis_mask_predictions.json  # 약 10~30MB/run
+```
+
+Git에는 대용량 prediction JSON 전체보다 metrics, diagnostics, report figure와 재생성 스크립트를 우선 저장한다.
+
+시각화 재생성 스크립트:
+
+```text
+WGSM/visualize_phase18_lvis_mask_results.py
+```
+
+시각화 및 요약 파일:
+
+```text
+SAM evaluation/phase17_controlled_sam_oed/report_visualizations/
+├── phase18_mask_ap_overview.png
+├── phase18_mask_size_stratified_metrics.png
+├── phase18_bbox_vs_mask_side_by_side.png
+├── phase18_mask_vs_bbox_delta.png
+├── phase18_mask_metrics_summary.csv
+├── phase18_mask_vs_bbox_delta.csv
+└── phase18_mask_integrity_summary.json
+```
