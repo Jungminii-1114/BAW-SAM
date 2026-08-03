@@ -1170,3 +1170,91 @@ SAM evaluation/phase20_provenance_failure_analysis/run_389img_core4_v2/
 
 The v1 failure taxonomy must not be used for papers, presentations, or reports. The
 paired final-hit outcomes remain valid, but all causal-stage reporting must use v2.
+
+---
+
+## Phase 21 — Category Top-N Curve with Proposal Top-all Fixed
+
+### Do Not Confuse the Two “Top” Axes
+
+> **Proposal Top-all and Category Top-N are orthogonal decisions.**
+
+| Term | Meaning | Phase 21 condition |
+|---|---|---|
+| Proposal Top-5 / Top-all | Number of SAM masks sent downstream | **Top-all fixed** |
+| Category Top-N | CLIP-to-LVIS category hypotheses emitted per mask | **N={1,2,3,4} varied** |
+
+With 40 surviving masks, Top-all plus Category N=1 emits 40 predictions, while the
+same Top-all masks plus Category N=3 emit 120 category-conditioned predictions.
+Phase 21 does not revisit the Phase 17 proposal Top-all decision.
+
+### Integrity Contract
+
+Top-N=4 was computed once and Top-N=2 was derived as the first two entries of each
+four-candidate group. Frozen Top-N=1/3 mappings were verified as exact prefixes using
+image ID, category ID, bbox, and score. All eight prefix checks passed; source counts,
+image sets, and exact N-fold per-image prediction counts were invariant.
+
+### Hybrid-Raw Results
+
+| Category N | Predictions/image | AP | APs | APm | APl | AR@300 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 25.04 | 14.4878 | 2.6426 | 24.4869 | 34.2850 | 18.7414 |
+| 2 | 50.08 | 15.4588 | 2.8358 | 25.7850 | 37.1346 | 20.4670 |
+| 3 | 75.12 | 16.4741 | 3.3477 | 27.6169 | 39.0418 | 21.9407 |
+| 4 | 100.15 | **17.3540** | 3.6334 | 28.5033 | 40.6847 | **23.5115** |
+
+From N=1 to N=4, Hybrid-Raw gained 2.8662 pp AP, 0.9907 pp APs, 4.0165 pp
+APm, 6.3997 pp APl, and 4.7701 pp AR@300.
+
+Incremental AP gains were +0.9710, +1.0153, and +0.8799 pp for 1→2, 2→3, and
+3→4. Because N=3→4 still produced a substantial gain, the curve has no demonstrated
+elbow. N=4 is the best observed point, not a demonstrated optimum.
+
+![Phase 21 category Top-N performance curve](<SAM evaluation/phase21_category_topn_curve/phase21_topn_performance_curve.png>)
+
+![Phase 21 marginal category gain](<SAM evaluation/phase21_category_topn_curve/phase21_topn_marginal_gain.png>)
+
+### LVIS maxDets and Budget Safety
+
+At N=4, maximum predictions per image were 284 for DenseGrid/Uniform and 264 for
+Raw/Rank. No image exceeded LVIS maxDets=300, so N≤4 results are free from result
+truncation. N>4 is likely to introduce score-based top-300 replacement for some images.
+
+![Phase 21 category budget efficiency](<SAM evaluation/phase21_category_topn_curve/phase21_topn_budget_efficiency.png>)
+
+### Variant Ordering and Reporting Decision
+
+Hybrid-Raw had the highest overall AP at every N. Its AP advantage over Uniform was
++0.5559, +0.5235, +0.8639, and +0.5720 pp for N=1–4. Its APs advantage over Uniform
+increased from +0.7361 pp at N=1 to +1.3218 pp at N=4.
+
+Raw and Rank remained close. Rank exceeded Raw APs by only 0.0138 pp at N=4, while
+Raw retained higher overall AP and AR.
+
+- **Primary controlled comparison:** Proposal Top-all + Category Top-N=1.
+- **Maximum observed expanded-budget result:** Proposal Top-all + Category Top-N=4.
+- **Practical operating point:** not identifiable without an external latency, memory,
+  or prediction-count constraint because no empirical elbow is visible.
+
+N=3/4 results must not be presented as if they used the same category budget as N=1.
+
+### Next Steps
+
+Phase 21B is a no-inference category-rank attribution analysis. It will identify which
+GT hits are first recovered at category ranks 2, 3, and 4, stratified by object size
+and proposal provenance. This decides whether to increase N or improve the mapper.
+
+The next core contribution test is Phase 22: a candidate-count-controlled multi-scale
+wavelet-necessity ablation. SWT will be compared with Sobel, Canny, and Laplacian over
+matched Gaussian-pyramid scales and the same threshold, morphology, connected-component,
+cross-scale-association, and prompt-budget pipeline.
+
+Artifacts:
+
+```text
+WGSM/run_phase21_topn_curve.sh
+WGSM/prepare_phase21_topn_prefix.py
+WGSM/analyze_phase21_topn_curve.py
+SAM evaluation/phase21_category_topn_curve/
+```

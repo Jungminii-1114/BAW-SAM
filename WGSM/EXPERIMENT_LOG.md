@@ -8421,3 +8421,189 @@ SAM evaluation/phase20_provenance_failure_analysis/run_389img_core4_v2/
 
 초기 v1 결과는 paired final-hit 비교를 제외하고 최종 taxonomy 근거로 사용하지 않는다.
 논문, 발표, README 및 블로그에는 반드시 `run_389img_core4_v2` 결과를 사용한다.
+
+---
+
+## Phase 21 — Proposal Top-all 고정 Category Top-N 비용 곡선
+
+### 1. 실험 목적과 용어 구분
+
+Phase 17–18에서는 SAM proposal을 Top-5로 자르는 것보다 postprocess 후 전체를 사용하는
+**Proposal Top-all**이 좋았고, 각 proposal에 LVIS category 후보를 3개 붙이는
+**Category Top-N=3**이 N=1보다 높았다. Phase 21은 동일한 Top-all masks에 대해
+category hypothesis 수만 N={1,2,3,4}로 바꾸어 성능과 prediction 비용을 측정한다.
+
+> **중요: Proposal Top-all과 Category Top-N은 서로 다른 축이다.**
+
+| 용어 | 의미 | Phase 21 조건 |
+|---|---|---|
+| Proposal Top-5 / Top-all | VLM으로 넘기는 SAM mask proposal 수 | **Top-all 고정** |
+| Category Top-N | 각 mask에 부여하는 CLIP→LVIS category hypothesis 수 | **N=1,2,3,4 변화** |
+
+예를 들어 postprocess 후 mask가 40개라면:
+
+```text
+Proposal Top-all + Category Top-N=1 = 40 masks × 1 category = 40 predictions
+Proposal Top-all + Category Top-N=3 = 같은 40 masks × 3 categories = 120 predictions
+```
+
+Category N을 바꿔도 SAM point, mask geometry, postprocess, Qwen label은 바뀌지 않는다.
+같은 mask를 서로 다른 LVIS category 가설로 복제하는 횟수만 달라진다.
+따라서 이 실험은 Proposal Top-all 결론을 다시 검증하는 실험이 아니라,
+Top-all을 고정한 상태에서 category mapping budget을 결정하는 실험이다.
+
+### 2. 통제 조건과 무결성
+
+고정 항목:
+
+- Phase 14 point-prompt SAM masks 및 postprocess 결과
+- Proposal Top-all
+- Qwen red-box free-form label
+- CLIP embedding 및 product fusion
+- LVIS subset GT 389장
+- official LVIS segmentation evaluation
+
+계산 효율과 mapping 일관성을 위해 N=4를 한 번 생성하고 각 proposal의 앞 2개 후보를
+N=2로 파생했다. 기존 N=1/3이 새 N=4의 정확한 prefix인지 `image_id`, `category_id`,
+`bbox`, `score`로 검증했다.
+
+검증 결과:
+
+- 4개 variant 모두 Top-1 및 Top-3 prefix PASS
+- 모든 16개 metric 조합 존재
+- source proposal 수와 mapped image set이 N 전체에서 불변
+- 이미지별 category prediction 수가 정확히 N배
+- Traceback, FAIL, LVISEval warning, prefix mismatch 없음
+
+### 3. Hybrid-Raw 결과
+
+| Category N | Category predictions | 평균/image | AP | APs | APm | APl | AR@300 |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 9,740 | 25.04 | 14.4878 | 2.6426 | 24.4869 | 34.2850 | 18.7414 |
+| 2 | 19,480 | 50.08 | 15.4588 | 2.8358 | 25.7850 | 37.1346 | 20.4670 |
+| 3 | 29,220 | 75.12 | 16.4741 | 3.3477 | 27.6169 | 39.0418 | 21.9407 |
+| 4 | 38,960 | 100.15 | **17.3540** | 3.6334 | 28.5033 | 40.6847 | **23.5115** |
+
+N=1 대비 N=4 변화:
+
+- AP +2.8662%p, AP50 +3.7249%p, AP75 +2.9012%p
+- APs +0.9907%p, APm +4.0165%p, APl +6.3997%p
+- AR@300 +4.7701%p, ARl@300 +9.8307%p
+
+Category 후보 증가 효과는 small보다 medium/large에서 훨씬 컸다.
+Small은 raw mask proposal 자체가 주된 병목인 반면, medium/large는 usable mask가 이미
+존재하지만 category top-1 mapping이 틀리는 사례가 더 많다는 해석과 일치한다.
+
+![Phase 21 category Top-N performance curve](<SAM evaluation/phase21_category_topn_curve/phase21_topn_performance_curve.png>)
+
+### 4. 추가 category hypothesis의 한계효용
+
+| 변화 | 추가 predictions/image | ΔAP | ΔAPs | ΔAPm | ΔAPl | ΔAR@300 |
+|---|---:|---:|---:|---:|---:|---:|
+| N=1→2 | +25.04 | +0.9710 | +0.1932 | +1.2981 | +2.8496 | +1.7256 |
+| N=2→3 | +25.04 | +1.0153 | +0.5119 | +1.8319 | +1.9071 | +1.4737 |
+| N=3→4 | +25.04 | +0.8799 | +0.2856 | +0.8864 | +1.6429 | +1.5708 |
+
+N=3→4에서도 AP +0.8799%p와 AR +1.5708%p가 증가했다.
+따라서 N=4에서 뚜렷한 saturation 또는 elbow는 관찰되지 않았다.
+
+```text
+올바른 표현: N=4가 시험 범위에서 최고 관측 성능을 기록했다.
+부정확한 표현: N=4가 최적값이다.
+```
+
+![Phase 21 marginal category gain](<SAM evaluation/phase21_category_topn_curve/phase21_topn_marginal_gain.png>)
+
+### 5. Category budget과 LVIS maxDets=300
+
+Official LVIS `LVISResults`는 이미지당 score 상위 300 detection만 유지한다.
+N=4의 실제 prediction 분포는 다음과 같다.
+
+| Variant | Mean/image | P95/image | Max/image | 300 초과 이미지 |
+|---|---:|---:|---:|---:|
+| DenseGrid | 94.07 | 196.0 | 284 | 0 |
+| Uniform | 94.49 | 186.4 | 284 | 0 |
+| Hybrid-Raw | 100.15 | 202.4 | 264 | 0 |
+| Hybrid-Rank | 100.03 | 200.0 | 264 | 0 |
+
+N≤4에서는 truncation이 전혀 없었다. 따라서 성능 증가는 모든 category hypothesis가
+평가된 결과다. 그러나 DenseGrid/Uniform의 N=4 최대값이 284이므로 N=5부터 일부 이미지가
+300을 넘을 가능성이 높아, 순수 후보 증가와 score 기반 top-300 교체 효과가 섞일 수 있다.
+
+![Phase 21 category budget efficiency](<SAM evaluation/phase21_category_topn_curve/phase21_topn_budget_efficiency.png>)
+
+### 6. Variant 순위
+
+| N | DenseGrid AP | Uniform AP | Hybrid-Raw AP | Hybrid-Rank AP | 승자 |
+|---:|---:|---:|---:|---:|---|
+| 1 | 13.6951 | 13.9319 | **14.4878** | 14.2687 | Raw |
+| 2 | 14.6363 | 14.9354 | **15.4588** | 15.2416 | Raw |
+| 3 | 15.7047 | 15.6102 | **16.4741** | 16.2513 | Raw |
+| 4 | 16.7102 | 16.7820 | **17.3540** | 17.1906 | Raw |
+
+Raw − Uniform AP 차이는 N=1–4에서 각각 +0.5559, +0.5235, +0.8639, +0.5720%p다.
+Raw − Uniform APs 차이는 +0.7361, +0.7335, +1.0631, +1.3218%p로 증가했다.
+Category budget이 커져도 WGSM의 small-object 이점은 사라지지 않았다.
+
+Raw와 Rank의 전체 AP 차이는 모든 N에서 0.16–0.22%p로 작았다.
+N=4 APs에서는 Rank 3.6472, Raw 3.6334로 Rank가 +0.0138%p 높지만 사실상 동률이며,
+전체 AP/AR은 Raw가 계속 높았다.
+
+### 7. 대표 설정 결정
+
+#### Primary controlled comparison
+
+```text
+Proposal Top-all + Category Top-N=1
+```
+
+Mask 하나당 category prediction 하나를 허용하는 가장 엄격한 category budget이다.
+Point-selection strategy를 비교하는 primary table은 N=1을 유지한다.
+
+#### Maximum observed expanded-budget configuration
+
+```text
+Proposal Top-all + Category Top-N=4
+```
+
+N=4는 시험 범위의 AP/AR 최고값이고 아직 maxDets truncation도 없다.
+단, category prediction 수가 N=1의 정확히 4배이므로 expanded-budget 결과로 분리한다.
+
+#### Practical operating point
+
+곡선에 뚜렷한 elbow가 없으므로 데이터만으로 N=2/3/4 중 practical optimum을 정할 수 없다.
+latency, memory, 허용 detection 수 같은 외부 제약을 먼저 정해야 한다.
+
+### 8. 최종 결론과 다음 단계
+
+1. Proposal Top-all 결론은 유지된다. Phase 21은 proposal 수를 바꾸지 않았다.
+2. Category N을 늘리면 N=4까지 모든 variant의 AP/AR가 계속 증가한다.
+3. N=4는 최고 관측값이지만 최적값으로 확정할 수 없다.
+4. N≤4에서는 maxDets truncation이 없다.
+5. Hybrid-Raw는 모든 N에서 전체 AP 1위를 유지한다.
+6. Strict primary result는 N=1, expanded-budget result는 N=4로 분리 보고한다.
+
+다음 저비용 분석은 **Phase 21B category-rank attribution**이다. 새 inference 없이 Top-N=4
+mapping을 사용해 최종 GT hit가 rank 1/2/3/4 중 어디에서 처음 회복됐는지, size와
+proposal provenance별로 분석한다. 이 결과로 N을 더 키울지 category mapper를 개선할지 결정한다.
+
+다음 core contribution 실험은 **Phase 22 multi-scale wavelet-necessity ablation**이다.
+SWT를 multi-scale Sobel/Canny/Laplacian과 비교하되 동일 Gaussian pyramid,
+threshold/morphology/CC/cross-scale association 및 candidate budget을 적용한다.
+
+### 9. 결과물
+
+```text
+WGSM/run_phase21_topn_curve.sh
+WGSM/prepare_phase21_topn_prefix.py
+WGSM/analyze_phase21_topn_curve.py
+
+SAM evaluation/phase21_category_topn_curve/
+├── phase21_topn_curve_summary.csv
+├── phase21_topn_curve_marginal.csv
+├── phase21_topn_curve_diagnostics.json
+├── phase21_topn_performance_curve.png
+├── phase21_topn_budget_efficiency.png
+├── phase21_topn_marginal_gain.png
+└── run.log
+```
