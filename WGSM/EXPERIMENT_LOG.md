@@ -6192,7 +6192,7 @@ and how much comes from labels?
 
 ---
 
-## Phase 17 — Open-Ended Error Taxonomy 설계
+## Phase 17A — Open-Ended Error Taxonomy 설계
 
 ### 목적
 
@@ -6531,3 +6531,830 @@ qualitative_examples/
 이 qualitative 결과는 Phase 17의 수치 해석을 시각적으로 뒷받침한다.
 특히 `good_mask_wrong_label`과 `good_mask_nonevaluable_label`은 label-side 개선 대상이고,
 `bad_mask_evaluable_label`과 `bad_mask_nonevaluable_label`은 proposal/mask-side 개선 대상이라는 구분이 실제 이미지에서도 확인된다.
+
+---
+
+## Phase 17B — Existing Phase 14 Proposal을 이용한 Controlled SAM-OED Evaluation
+
+실행일: 2026-07-31
+분석 및 문서화: 2026-08-03
+
+### 1. 실험 목적
+
+Phase 14까지의 평가는 주로 class-agnostic proposal recall과 SAM mask coverage를 중심으로 진행되었다.
+이 단계에서는 WGSM이 생성한 point prompt가 실제 open-ended detection pipeline의 최종 출력까지 연결됐을 때도 유효한지를 검증해야 했다.
+
+그러나 Seher의 `SAM_box_proposal.py`를 그대로 다시 실행하면 다음 조건들이 동시에 바뀐다.
+
+```text
+point-prompt SAM inference
+vs
+automatic/box-style SAM proposal generation
+```
+
+또한 Seher 기본 경로는 다음과 같은 별도 하이퍼파라미터를 사용한다.
+
+```text
+pred_iou_thresh
+stability_thresh
+generation NMS
+crop layers
+points stride
+```
+
+이 상태에서 결과를 직접 비교하면 성능 차이가 point selection strategy 때문인지,
+SAM proposal 생성 방식이나 후처리 차이 때문인지 분리할 수 없다.
+
+따라서 Phase 17B의 핵심 질문은 다음과 같이 제한했다.
+
+> 동일한 Phase 14 SAM mask proposal과 동일한 open-ended labeling/mapping 조건에서,
+> point selection strategy만 바꿨을 때 최종 LVIS bbox AP/AR이 어떻게 변하는가?
+
+이 실험은 새로운 SAM proposal을 생성하지 않고, Phase 14에서 이미 같은 조건으로 생성한 proposal을 재사용한다.
+즉 WGSM의 효과를 가능한 한 point-selection 차이로 고립시키는 controlled evaluation이다.
+
+#### 주말 동안 실제로 수행한 작업과 각 작업의 목적
+
+| 순서 | 수행 항목 | 실제로 한 일 | 이 작업이 필요했던 이유 |
+|---:|---|---|---|
+| 1 | Phase 14 결과 무결성 점검 | 400 images × 5 variants의 `masks.npz`, `smoke_report.json`, postprocess 결과와 proposal provenance를 확인 | 후속 open-ended 평가가 동일한 SAM 결과를 재사용한다는 전제를 보장하기 위해 |
+| 2 | LVIS subset GT 생성 | Phase 14 image manifest와 LVIS val image ID의 교집합 389장만 포함하는 subset annotation 생성 | 전체 LVIS GT로 389장 prediction만 평가할 경우 미처리 이미지가 false negative로 들어가는 오류를 방지하기 위해 |
+| 3 | 비교 variant 고정 | DenseGrid, UniformOnly, Hybrid Raw, Hybrid Rank의 네 variant를 동일 budget 128로 고정 | point-selection strategy 이외의 차이를 최소화하기 위해 |
+| 4 | Top-5 Qwen labeling | 이미지별 SAM score 상위 5개 proposal을 동일 red-box prompt로 라벨링 | 제한된 VLM 예산에서 어느 selection policy가 더 좋은 proposal을 먼저 내보내는지 확인하기 위해 |
+| 5 | Top-all Qwen labeling | postprocess 후 생존한 모든 proposal을 동일 prompt로 라벨링 | top-5 cut 때문에 가려진 proposal coverage의 전체 잠재력을 평가하기 위해 |
+| 6 | CLIP→LVIS mapping | Qwen label을 CLIP text embedding으로 1,203개 LVIS category에 mapping | 자유형 자연어 label을 official LVIS evaluator가 요구하는 category ID로 변환하기 위해 |
+| 7 | Official bbox AP/AR 평가 | subset GT와 prediction JSON을 `LVISEval(iou_type="bbox")`로 평가 | 내부 recall proxy가 아니라 공개 benchmark와 동일한 AP/AR 정의를 사용하기 위해 |
+| 8 | Score-fusion ablation | `clip_only`, `clip×sam`, `clip×sam×vlm` 비교 | 분류 유사도, SAM mask confidence, VLM confidence가 최종 ranking에 각각 기여하는지 분리하기 위해 |
+| 9 | Category top-N ablation | proposal당 LVIS category 후보를 top-1과 top-3로 비교 | 좋은 proposal이 category ambiguity 때문에 실패하는 비율을 확인하기 위해 |
+| 10 | Visual-CLIP ablation | text CLIP과 crop visual CLIP을 50:50으로 합성한 조건 평가 | appearance evidence가 자유형 label의 category mapping 오류를 줄이는지 확인하기 위해 |
+| 11 | Raw/Rank overlap audit | bbox/source/Qwen label 기준으로 두 Hybrid variant의 proposal overlap과 label agreement 계산 | AP 차이가 VLM stochasticity인지 실제 point selection 차이인지 구분하기 위해 |
+| 12 | Unknown audit | `unknown` proposal을 LVIS GT와 class-agnostic IoU matching | unknown이 단순 배경인지, 찾았지만 이름 붙이기에 실패한 object인지 분리하기 위해 |
+| 13 | 정량 시각화 생성 | 전체 AP, size별 AP/AR, fusion/top-N ablation 그래프 생성 | variant 간 차이와 trade-off를 발표·문서에서 한눈에 검증할 수 있게 하기 위해 |
+| 14 | 실제 이미지 montage 생성 | 동일 이미지 632에서 네 variant의 top-all Qwen red-box 결과를 2×2로 비교 | 수치가 의미하는 proposal coverage, 중복, semantic granularity 문제를 실제 장면에서 확인하기 위해 |
+| 15 | Segmentation evaluator 준비 | `original_mask_index`로 `masks.npz`를 복원해 COCO RLE로 저장하고 official `segm` AP/AR을 계산하는 Phase 18 evaluator 작성 | bbox 결과만으로 mask/prompt-selection 연구의 최종 성능을 주장할 수 없기 때문에 |
+
+15번은 평가 로직과 실행 경로까지 준비했지만, 아래 Phase 17B 결과표에는 **완료된 bbox 결과만** 기록한다.
+진행 중인 official mask AP/AR은 계산이 끝난 뒤 Phase 18로 분리해 추가한다.
+
+---
+
+### 2. 비교 Variant
+
+| Variant | 의미 | 비교 목적 |
+|---|---|---|
+| `DenseGrid-128` | 고정형 dense grid 128점 | 단순하고 규칙적인 외부 grid baseline |
+| `UniformOnly-128` | Budget Controller의 uniform branch만 128점 | 프로젝트 내부 uniform baseline |
+| `Hybrid-M32-raw-u0.75` | uniform 75% + weighted 25%, M=32, raw quality | 단순성과 최종 proposal coverage를 중시한 대표 WGSM variant |
+| `Hybrid-M32-rank_percentile-u0.75` | uniform 75% + weighted 25%, M=32, rank percentile | stage scale 불균형을 완화한 WGSM variant |
+
+모든 variant의 point budget은 128로 고정했다.
+
+```text
+total_budget = 128
+```
+
+Hybrid 계열의 `u0.75`는 전체 budget의 75%를 uniform branch에,
+나머지 25%를 WGSM weighted branch에 배분하는 설정이다.
+
+---
+
+### 3. Controlled 조건
+
+다음 항목은 네 variant에서 전부 동일하게 유지했다.
+
+| 통제 항목 | 설정 |
+|---|---|
+| SAM checkpoint | 동일한 SAM 2.1 Large checkpoint |
+| SAM inference | point-prompt batched inference |
+| point budget | 128 |
+| SAM confidence | `conf=0.0`, 내부 silent filtering 방지 |
+| Postprocessor | 동일한 `PostprocessConfig` |
+| quality filter | `pred_iou_thresh=0.5` |
+| minimum area | 16 px |
+| maximum area | image area의 0.98 |
+| duplicate IoU | 0.92 |
+| duplicate area similarity | 0.92 |
+| containment preservation | 0.85 |
+| VLM | Qwen3-VL-4B-Instruct |
+| VLM prompt | red-box prompt |
+| category mapping | CLIP ViT-L/14 → 1,203 LVIS categories |
+| LVIS GT source | `lvis_v1_val.json` |
+| 평가 IoU type | `bbox` |
+| LVIS max detections | 300 / image |
+
+`SAM_box_proposal.py`는 이 controlled comparison에서 제외했다.
+해당 경로는 자동 mask/box generation 방식이라 point-prompt pipeline과 직접 비교하면 confound가 발생하기 때문이다.
+향후 external reference baseline으로만 별도로 평가한다.
+
+---
+
+### 4. 평가 Subset 구성
+
+Phase 14에서 처리한 400개 이미지 중 LVIS val GT에 실제로 존재하는 이미지로 subset GT를 만들었다.
+
+```text
+Phase 14 selected images : 400
+LVIS-valid images        : 389
+LVIS GT annotations      : 4,155
+represented categories   : 367 / 1,203
+```
+
+11개 이미지는 Phase 14 입력에는 있었지만 LVIS val GT image set에 없어서 평가에서 제외했다.
+이 이미지를 full LVIS GT에 그대로 평가하면 나머지 LVIS 이미지 전체가 미검출로 처리될 위험이 있으므로,
+다음 subset GT를 별도로 생성해 모든 조건에서 동일하게 사용했다.
+
+```text
+SAM evaluation/phase17_controlled_sam_oed/
+gt/lvis_v1_val_phase14_subset.json
+```
+
+#### LVIS frequency 구성
+
+| Frequency | 표현 category 수 | GT instance 수 |
+|---|---:|---:|
+| rare | 6 | 27 |
+| common | 64 | 208 |
+| frequent | 297 | 3,920 |
+
+전체 GT instance의 약 94.3%가 frequent category에 속한다.
+따라서 이 subset에서 `APr`은 표본이 매우 작고 계단식으로 변해 신뢰도가 낮다.
+`APr`은 참고값으로만 보고, 전체 AP와 size-stratified 결과를 중심으로 해석해야 한다.
+
+또한 선택된 image ID가 거의 오름차순이므로 완전한 seeded random subset은 아니다.
+최종 일반화 결론은 별도의 random held-out subset에서 재검증해야 한다.
+
+---
+
+### 5. Open-Ended 평가 Pipeline
+
+```text
+Phase 14 point selection
+    ↓
+SAM point-prompt masks
+    ↓
+Postprocessor
+    ↓
+top-5 또는 top-all proposal 선택
+    ↓
+Qwen red-box labeling
+    ↓
+CLIP text embedding
+    ↓
+LVIS 1,203 category mapping
+    ↓
+confidence fusion
+    ↓
+official LVISEval (bbox)
+```
+
+#### Top-5
+
+이미지별 SAM score 상위 약 5개 proposal만 VLM으로 전달한다.
+VLM 비용을 크게 줄이는 high-confidence regime이다.
+
+#### Top-all
+
+Postprocess 이후 생존한 proposal 전체를 VLM으로 전달한다.
+평균 proposal 수는 variant에 따라 약 34~39개/image다.
+
+| Variant | top-all proposal 수 | 평균/image | unknown 수 | unknown 비율 |
+|---|---:|---:|---:|---:|
+| DenseGrid-128 | 13,622 | 34.05 | 4,281 | 31.43% |
+| UniformOnly-128 | 14,077 | 35.19 | 4,706 | 33.43% |
+| Hybrid-M32-raw-u0.75 | 15,596 | 38.99 | 5,646 | 36.20% |
+| Hybrid-M32-rank-u0.75 | 15,600 | 39.00 | 5,660 | 36.28% |
+
+LVIS GT image와 일치하지 않는 proposal과 `unknown` label은 CLIP→LVIS mapping 전에 제외한다.
+최종 top-all LVIS prediction 수는 다음과 같다.
+
+| Variant | mapped prediction 수 | prediction이 존재하는 이미지 |
+|---|---:|---:|
+| DenseGrid-128 | 9,148 | 389 |
+| UniformOnly-128 | 9,189 | 389 |
+| Hybrid-M32-raw-u0.75 | 9,740 | 389 |
+| Hybrid-M32-rank-u0.75 | 9,728 | 389 |
+
+---
+
+### 6. 평가 지표 정의
+
+#### AP
+
+LVIS official Average Precision은 IoU threshold 0.50부터 0.95까지 0.05 간격으로 계산한 precision을 평균한다.
+
+$$
+AP = \frac{1}{10}\sum_{t \in \{0.50,0.55,\ldots,0.95\}} AP_t
+$$
+
+현재 Phase 17B에서는 `iou_type="bbox"`이므로 IoU는 bounding box 기준이다.
+
+#### AP50 / AP75
+
+```text
+AP50 = IoU 0.50에서의 Average Precision
+AP75 = IoU 0.75에서의 Average Precision
+```
+
+AP50은 비교적 느슨한 localization을 허용하고,
+AP75는 더 정확한 box localization과 label correctness를 동시에 요구한다.
+
+#### Object-size AP
+
+LVIS/COCO 면적 기준을 사용한다.
+
+```text
+small  : area < 32²
+medium : 32² ≤ area < 96²
+large  : area ≥ 96²
+```
+
+```text
+APs = small-object AP
+APm = medium-object AP
+APl = large-object AP
+```
+
+#### Frequency AP
+
+```text
+APr = rare-category AP
+APc = common-category AP
+APf = frequent-category AP
+```
+
+현재 subset에서는 rare 표본이 27개뿐이므로 `APr`의 분산이 매우 크다.
+
+#### AR@300
+
+이미지당 최대 300개의 detection을 허용했을 때 IoU 0.50~0.95에서의 평균 recall이다.
+
+```text
+AR@300  = 전체 평균 recall
+ARs@300 = small recall
+ARm@300 = medium recall
+ARl@300 = large recall
+```
+
+---
+
+### 7. 전체 결과 개요
+
+![Phase 17B bbox AP overview](<SAM evaluation/phase17_controlled_sam_oed/report_visualizations/phase17b_bbox_ap_overview.png>)
+
+이 그림은 proposal budget과 category hypothesis budget을 늘릴 때 결과가 어떻게 변하는지 보여준다.
+
+```text
+top-5 / top-N=1
+    → AP 약 6.3~7.5
+
+top-all / top-N=1
+    → AP 약 14.1~14.6
+
+top-all / top-N=3
+    → AP 약 16.0~16.6
+```
+
+즉 현재 성능을 제한하는 요인은 하나가 아니다.
+
+```text
+1. proposal 수가 너무 적으면 object coverage가 제한된다.
+2. proposal이 충분해도 category mapping을 1개로 고정하면 semantic ambiguity가 남는다.
+```
+
+---
+
+### 8. Top-5 결과
+
+| Variant | AP | AP50 | AP75 | APs | APm | APl | AR@300 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 6.274 | 7.218 | 6.338 | 0.007 | 5.502 | 24.411 | 7.176 |
+| UniformOnly-128 | 7.278 | 8.289 | **7.546** | 0.525 | 7.048 | 25.168 | 8.112 |
+| Hybrid-M32-raw-u0.75 | 7.216 | 8.549 | 7.134 | 0.082 | 7.210 | **25.769** | 8.164 |
+| Hybrid-M32-rank-u0.75 | **7.497** | **8.812** | 7.457 | **0.546** | **7.432** | 25.652 | **8.413** |
+
+Top-5 regime에서는 rank-percentile이 가장 높은 전체 AP와 AR을 기록했다.
+이는 stage-local rank normalization이 소수의 상위 proposal을 빠르게 끌어올리는 데 도움이 된다는 뜻이다.
+
+그러나 top-5의 small-object AP는 최대 0.546에 불과하다.
+이미지당 5개 proposal만 남기면 small object의 절대 coverage가 부족하기 때문이다.
+
+특히 raw Hybrid는 top-5 APs가 0.082로 매우 낮지만 top-all에서는 APs 3.116으로 가장 높아진다.
+raw quality가 small-object proposal을 못 만드는 것이 아니라,
+그 proposal들이 SAM score 최상위 5개 안에는 잘 들어오지 못한다는 해석이 더 적절하다.
+
+따라서 top-5 결과의 의의는 다음과 같다.
+
+```text
+rank-percentile = high-confidence/low-cost regime에서 유리
+top-5 자체       = 최종 open-ended setting으로는 지나치게 공격적
+```
+
+---
+
+### 9. Top-all / Product / Top-N=1 결과
+
+| Variant | AP | AP50 | AP75 | APs | APm | APl | AR@300 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 14.125 | 17.936 | 14.665 | 2.638 | 23.817 | 32.868 | 18.281 |
+| UniformOnly-128 | 14.271 | 18.480 | 14.827 | 2.593 | **24.318** | 32.692 | 18.321 |
+| Hybrid-M32-raw-u0.75 | **14.610** | **19.100** | **14.976** | **3.116** | 23.160 | **33.640** | **18.801** |
+| Hybrid-M32-rank-u0.75 | 14.487 | 18.773 | 14.823 | 3.063 | 23.295 | 33.580 | 18.772 |
+
+#### Overall winner
+
+`Hybrid-M32-raw-u0.75`가 다음 지표에서 가장 높다.
+
+```text
+AP
+AP50
+AP75
+APs
+APl
+APc
+APf
+AR@300
+ARs@300
+ARl@300
+```
+
+Raw Hybrid의 AP 이득:
+
+```text
+vs DenseGrid : +0.485 AP
+vs Uniform   : +0.339 AP
+vs Rank      : +0.123 AP
+```
+
+방향은 일관되지만 차이는 크지 않다.
+따라서 현재 결과를 “raw가 확실하게 우세하다”고 표현하려면 image-level paired bootstrap confidence interval이 필요하다.
+
+#### Medium-object trade-off
+
+UniformOnly는 APm 24.318, ARm 26.814로 medium object에서 가장 높다.
+Raw Hybrid는 APm 23.160, ARm 25.730으로 uniform보다 낮다.
+
+이는 WGSM의 weighted budget이 small/large object coverage를 늘리는 대신,
+uniform grid가 안정적으로 잡던 일부 medium object opportunity를 희생할 수 있음을 보여준다.
+
+---
+
+### 10. Size-Stratified 결과
+
+![Phase 17B size-stratified bbox metrics](<SAM evaluation/phase17_controlled_sam_oed/report_visualizations/phase17b_size_stratified_bbox_metrics.png>)
+
+Top-all/product/top-N=1에서 size별 승자는 다음과 같다.
+
+| Size | AP winner | AR winner | 해석 |
+|---|---|---|---|
+| small | Hybrid Raw | Hybrid Raw | weighted branch가 작은 물체 opportunity를 추가 |
+| medium | Uniform | Uniform | 규칙적인 uniform sampling이 중간 크기 물체에 안정적 |
+| large | Hybrid Raw | Hybrid Raw | region-aware point가 큰 구조의 좋은 prompt 위치를 추가 |
+
+Raw Hybrid가 모든 size에서 우세한 것은 아니다.
+현재 WGSM의 강점은 small/large에 있고, medium에서는 uniform baseline이 더 강하다.
+
+이 결과는 Phase 14 proposal recall에서 관찰한 다음 패턴과 일관된다.
+
+```text
+WGSM은 전체 공간 균일성만 극대화하기보다
+일부 object-aware region에 point를 추가해 새로운 GT를 맞춘다.
+```
+
+---
+
+### 11. Score Fusion Ablation
+
+사용한 score 정의:
+
+```text
+clip_only = CLIP similarity
+clip_sam  = CLIP similarity × SAM score
+product   = CLIP similarity × SAM score × VLM score
+```
+
+| Variant | CLIP only AP | CLIP×SAM AP | CLIP×SAM×VLM AP |
+|---|---:|---:|---:|
+| DenseGrid | 12.021 | 13.675 | **14.125** |
+| Uniform | 12.440 | 13.816 | **14.271** |
+| Hybrid Raw | 12.623 | 14.230 | **14.610** |
+| Hybrid Rank | 12.631 | 14.233 | **14.487** |
+
+모든 variant에서 product fusion이 가장 좋다.
+
+Raw Hybrid 기준:
+
+```text
+CLIP only → product : +1.986 AP
+CLIP×SAM  → product : +0.379 AP
+```
+
+VLM score는 최종 confidence calibration에 실제로 기여한다.
+
+한편 top-N=1에서 fusion mode를 바꿔도 AR은 거의 동일하다.
+한 proposal 내부에서 SAM score와 VLM score는 모든 category 후보에 동일한 상수로 곱해지므로,
+최상위 category 자체는 변하지 않고 proposal 간 score 순서만 바뀌기 때문이다.
+
+따라서 score fusion의 역할은 다음과 같이 해석한다.
+
+```text
+category/proposal recall을 새로 만드는 것보다는
+true positive가 false positive보다 앞에 오도록 confidence ranking을 개선한다.
+```
+
+---
+
+### 12. Category Hypothesis Top-N Ablation
+
+![Phase 17B bbox ablation summary](<SAM evaluation/phase17_controlled_sam_oed/report_visualizations/phase17b_bbox_ablation_summary.png>)
+
+Top-N=3에서는 하나의 SAM proposal에 대해 CLIP→LVIS 상위 category 세 개를 detection hypothesis로 방출한다.
+
+| Variant | Top-N=1 AP | Top-N=3 AP | AP 증가 | Top-N=3 AR |
+|---|---:|---:|---:|---:|
+| DenseGrid | 14.125 | 16.197 | +2.072 | 21.820 |
+| Uniform | 14.271 | 15.987 | +1.716 | 21.581 |
+| Hybrid Raw | 14.610 | **16.622** | +2.013 | 22.159 |
+| Hybrid Rank | 14.487 | 16.481 | +1.994 | **22.165** |
+
+Top-N=3은 네 variant 모두에서 약 1.7~2.1 AP를 추가했다.
+이는 현재 pipeline에서 CLIP→LVIS category ambiguity가 약 2 AP 규모의 병목이라는 직접적인 증거다.
+
+최고 설정:
+
+```text
+Hybrid-M32-raw-u0.75
+top-all
+product fusion
+top-N=3
+
+AP    = 16.622
+AP50  = 21.746
+AP75  = 16.936
+APs   = 3.914
+APm   = 25.788
+APl   = 38.865
+AR300 = 22.159
+```
+
+Rank Hybrid의 AR 22.165는 Raw의 22.159보다 0.006 높지만, 실질적으로 동률이다.
+
+Top-N=3 prediction 수:
+
+| Variant | predictions | 평균/image | 최대/image | 300 초과 이미지 |
+|---|---:|---:|---:|---:|
+| DenseGrid | 27,444 | 70.6 | 213 | 0 |
+| Uniform | 27,567 | 70.9 | 213 | 0 |
+| Hybrid Raw | 29,220 | 75.1 | 198 | 0 |
+| Hybrid Rank | 29,184 | 75.0 | 198 | 0 |
+
+모든 이미지가 LVIS `maxDets=300` 아래에 있으므로 truncation은 없다.
+
+그러나 top-N=3은 SAM decoder query 수를 늘리지는 않지만 category detection hypothesis 수를 약 3배 늘린다.
+따라서 논문에서는 다음 budget을 분리해서 보고해야 한다.
+
+```text
+SAM point/query budget      : 동일한 128
+postprocess proposal budget : variant별 약 34~39/image
+category hypothesis budget  : top-N=1 또는 top-N=3
+```
+
+---
+
+### 13. Visual-CLIP Ablation
+
+Visual-CLIP 경로에서는 각 proposal bbox crop을 CLIP visual encoder에 통과시키고,
+text embedding과 visual embedding을 동일 비율로 더한 뒤 정규화했다.
+
+$$
+e_{combined} = \frac{e_{text} + e_{visual}}{\lVert e_{text} + e_{visual} \rVert_2}
+$$
+
+| Variant | Text-only AP | Visual+Text AP | 변화 |
+|---|---:|---:|---:|
+| DenseGrid | 14.125 | 13.892 | -0.232 |
+| Uniform | 14.271 | 14.104 | -0.166 |
+| Hybrid Raw | 14.610 | 13.991 | **-0.619** |
+| Hybrid Rank | 14.487 | 14.014 | -0.473 |
+
+Visual fusion은 모든 variant에서 성능을 낮췄다.
+
+Text-only와 Visual+Text의 top-1 LVIS category를 proposal 단위로 비교하면 약 10.2%가 다른 category로 변경됐다.
+그러나 이 변경은 평균적으로 올바른 방향이 아니었다.
+
+가능한 원인:
+
+```text
+1. Qwen label이 이미 비교적 정확한 object word를 제공한다.
+2. bbox crop에는 object 외 배경/context가 포함된다.
+3. 작은 물체와 partial proposal의 visual embedding이 불안정하다.
+4. text와 visual의 1:1 결합이 visual signal을 과도하게 반영한다.
+```
+
+따라서 현재 결정은 다음과 같다.
+
+```text
+Naive 50:50 Visual-CLIP fusion은 채택하지 않는다.
+```
+
+Visual feature를 완전히 폐기하는 결론은 아니다.
+추후 필요하면 text weight 0.75/0.90을 사용하는 shrinkage fusion을 dev split에서 제한적으로 검증할 수 있다.
+
+---
+
+### 14. Raw와 Rank가 비슷한 이유
+
+Qwen top-all proposal의 bbox를 직접 비교했다.
+
+```text
+전체 proposal overlap       : 약 93.7%
+uniform proposal Jaccard    : 약 96.2%
+weighted proposal Jaccard   : 약 70.7%
+```
+
+Hybrid budget의 75%를 차지하는 uniform branch가 거의 동일하므로,
+raw와 rank의 최종 결과도 비슷해지는 것이 자연스럽다.
+
+공유 proposal에 대한 Qwen label consistency:
+
+```text
+shared top-all proposals : 14,402
+same Qwen label          : 14,385
+agreement                : 99.88%
+```
+
+따라서 raw/rank 차이가 작은 원인은 Qwen stochasticity가 아니라 실제 point-selection 차이가 작기 때문이다.
+
+현재 정책적 해석:
+
+```text
+top-5 / 저비용 regime : rank-percentile이 유리
+top-all / 최종 성능    : raw가 유리
+대표 variant           : Hybrid-M32-raw-u0.75
+```
+
+Raw는 schema와 해석이 더 단순하면서 top-all 최종 AP도 가장 높다.
+
+---
+
+### 15. Unknown 분석과 WGSM 이득 손실
+
+Hybrid의 unknown 비율은 약 36.2%로 baseline보다 높다.
+Raw Hybrid 내부를 source별로 나누면 weighted branch의 unknown 비율은 약 43%로 uniform branch보다 높다.
+
+unknown proposal이 단순 배경인지, 좋은 object proposal인데 label만 실패한 것인지 확인하기 위해
+LVIS GT bbox와 class-agnostic IoU를 계산했다.
+
+| Variant | unknown 중 IoU≥0.5 | unknown이 덮은 unique GT |
+|---|---:|---:|
+| DenseGrid | 6.0% | 208 |
+| Uniform | 5.4% | 213 |
+| Hybrid Raw | 5.7% | **277** |
+| Hybrid Rank | 5.5% | 270 |
+
+대부분의 unknown은 IoU 0.5를 넘지 못하므로 unknown 전체를 비싼 VLM prompt로 재처리하는 것은 효율이 낮다.
+
+하지만 Raw Hybrid unknown은 277개 unique GT를 덮는다.
+특히 Raw Hybrid의 unknown stage별 IoU≥0.5 비율은 다음과 같다.
+
+```text
+uniform : 4.5%
+H1      : 9.1%
+H2      : 6.2%
+H3      : 7.2%
+```
+
+Weighted H1/H3 unknown은 uniform unknown보다 실제 GT를 덮을 가능성이 높다.
+
+전체 class-agnostic unique-GT coverage:
+
+```text
+UniformOnly : 1,489 GT
+Hybrid Raw  : 1,604 GT
+difference  : +115 GT (+7.7%)
+```
+
+Known label proposal만 남기면:
+
+```text
+UniformOnly : 1,286 GT
+Hybrid Raw  : 1,343 GT
+difference  : +57 GT
+```
+
+즉 WGSM이 만든 proposal coverage 이득의 일부가 VLM `unknown` 단계에서 소실되고 있다.
+
+이 결과는 다음 후속 실험의 근거가 된다.
+
+```text
+unknown 전체 재처리 X
+H1/H3 + 높은 SAM score를 중심으로 targeted unknown recovery
+```
+
+---
+
+### 16. 실제 이미지 시각화
+
+Qwen red-box labeling은 top-5와 top-all 각각 4개 variant × 400장으로 저장됐다.
+
+```text
+top-5 visualizations  : 1,600 images
+top-all visualizations: 1,600 images
+total                 : 3,200 images
+```
+
+저장 위치:
+
+```text
+SAM evaluation/phase17_controlled_sam_oed/qwen_redbox/
+├── top5/visualizations/
+└── topall/visualizations/
+```
+
+다음 montage는 LVIS image `000000000632`의 top-all 결과를 동일한 장면에서 비교한 것이다.
+
+![Phase 17B image 632 four-variant montage](<SAM evaluation/phase17_controlled_sam_oed/report_visualizations/phase17b_000000000632_topall_4variant_montage.jpg>)
+
+이미지 632는 침실 내부에 bed, window, book, bookshelf, plant, dresser, mirror 등
+다양한 크기의 object와 part가 밀집한 장면이다.
+
+#### 커밋용 대표 실제 장면 6개
+
+전체 3,200장 시각화를 Git에 모두 저장하지 않고, 정량 결과와 서로 다른 오류 유형을 설명할 수 있는
+`Hybrid-M32-raw-u0.75` top-all 장면 6개만 대표 자료로 선별했다.
+
+| Image ID | 대표성 | 주로 확인할 내용 |
+|---|---|---|
+| `000000000139` | 복잡한 실내 다중 객체 | 큰 가구와 작은 소품의 동시 coverage, 중복 box, context label |
+| `000000000285` | 단일 대형 곰과 세부 부위 | `bear`와 `ear`/`eye`/`nose` 사이의 whole–part granularity |
+| `000000000724` | 명확한 stop sign | 주요 object label 성공과 tree/cloud/house 등 배경 proposal의 공존 |
+| `000000000776` | 화면을 채운 teddy bear | 동일 object에 여러 proposal이 생성되는 redundancy와 part ambiguity |
+| `000000002157` | 음식과 식기가 밀집한 tabletop | dense-small object, cake/cheese/grape/glass 등 세부 category coverage |
+| `000000005037` | 대형 bus 장면 | 큰 object localization과 windshield/door/sign 같은 part-level labeling |
+
+![Phase 17B representative image 139](<SAM evaluation/phase17_controlled_sam_oed/qwen_redbox/topall/visualizations/phase17_controlled_Hybrid-M32-raw-u0.75_topall_redbox/000000000139.jpg>)
+
+![Phase 17B representative image 285](<SAM evaluation/phase17_controlled_sam_oed/qwen_redbox/topall/visualizations/phase17_controlled_Hybrid-M32-raw-u0.75_topall_redbox/000000000285.jpg>)
+
+![Phase 17B representative image 724](<SAM evaluation/phase17_controlled_sam_oed/qwen_redbox/topall/visualizations/phase17_controlled_Hybrid-M32-raw-u0.75_topall_redbox/000000000724.jpg>)
+
+![Phase 17B representative image 776](<SAM evaluation/phase17_controlled_sam_oed/qwen_redbox/topall/visualizations/phase17_controlled_Hybrid-M32-raw-u0.75_topall_redbox/000000000776.jpg>)
+
+![Phase 17B representative image 2157](<SAM evaluation/phase17_controlled_sam_oed/qwen_redbox/topall/visualizations/phase17_controlled_Hybrid-M32-raw-u0.75_topall_redbox/000000002157.jpg>)
+
+![Phase 17B representative image 5037](<SAM evaluation/phase17_controlled_sam_oed/qwen_redbox/topall/visualizations/phase17_controlled_Hybrid-M32-raw-u0.75_topall_redbox/000000005037.jpg>)
+
+시각적으로 확인되는 특징:
+
+```text
+DenseGrid / Uniform:
+  규칙적인 공간 coverage를 통해 큰 가구와 창문을 안정적으로 포함한다.
+
+Hybrid Raw / Rank:
+  전체적인 큰 구조는 유지하면서 dresser, drawer, lamp, plant,
+  book/bookshelf 등 weighted proposal이 섞인다.
+
+공통 한계:
+  동일 object에 대한 중복 box,
+  book/bookshelf처럼 semantic granularity가 다른 label,
+  plant/window처럼 주변 context의 영향을 받은 label이 존재한다.
+```
+
+이 실제 이미지 결과는 수치에서 관찰한 두 가지 병목을 시각적으로 보여준다.
+
+```text
+proposal coverage 문제
+category ambiguity 문제
+```
+
+---
+
+### 17. 핵심 결론 및 설계 결정
+
+#### 채택
+
+```text
+대표 point-selection variant:
+  Hybrid-M32-raw-u0.75
+
+대표 score fusion:
+  CLIP × SAM × VLM product
+
+현재 최고 bbox configuration:
+  top-all + product + top-N=3
+```
+
+#### 조건부 유지
+
+```text
+Hybrid-M32-rank-percentile-u0.75:
+  top-5 또는 강한 proposal-budget 제한이 있는 경우 유리
+```
+
+#### 기각 또는 보류
+
+```text
+Naive 50:50 Visual-CLIP:
+  네 variant 모두 AP 하락 → 현재 형태로는 기각
+
+H3-only selective CoT:
+  이전 Phase 15 결과대로 근거 부족 → 계속 기각
+
+unknown 전체 재처리:
+  유효 GT overlap 비율이 약 5~6% → 비용 대비 비효율적
+```
+
+---
+
+### 18. 해석상의 한계
+
+#### 18.1 현재 평가는 bbox AP/AR
+
+`eval_lvis_map.py`는 다음 설정을 사용했다.
+
+```python
+LVISEval(..., iou_type="bbox")
+```
+
+Qwen/Seher proposal JSON의 `segmentation`은 빈 리스트이므로,
+현재 AP/AR은 open-ended bounding-box detection 성능이다.
+
+BAW-SAM은 mask/prompt-selection 연구이므로 최종적으로 mask AP/AR이 반드시 필요하다.
+Phase 18에서는 `original_mask_index`를 이용해 Phase 14 `masks.npz`의 원본 mask를 COCO RLE로 복원하고
+`iou_type="segm"` 평가를 추가한다.
+
+#### 18.2 통계적 유의성 미확인
+
+Raw와 Uniform의 AP 차이는 0.339, Raw와 Rank의 차이는 0.123이다.
+이 정도 차이는 subset sampling에 따라 순위가 바뀔 수 있다.
+paired image bootstrap으로 95% confidence interval을 계산해야 한다.
+
+#### 18.3 subset 편향
+
+389장은 LVIS val 전체의 무작위 stratified sample이 아니다.
+rare category가 6개뿐이고 frequent instance 비율이 매우 높다.
+최종 확인은 기존 subset과 겹치지 않는 seeded random held-out 1,000장 이상에서 수행해야 한다.
+
+#### 18.4 Top-N의 budget 차이
+
+Top-N=3은 SAM query budget은 동일하지만 category hypothesis를 세 배 방출한다.
+따라서 top-N=1과 top-N=3의 개선을 순수 point selection 개선으로 해석하면 안 된다.
+
+---
+
+### 19. 다음 단계
+
+우선순위:
+
+```text
+1. 공식 LVIS mask AP/AR
+2. K={1,3,5,10,20,30,all} proposal-budget curve
+3. top-N={1,2,3,4} category-hypothesis curve
+4. paired bootstrap confidence interval
+5. targeted unknown recovery
+6. random held-out 1,000-image 평가
+7. manifest-controlled SAM automatic proposal external baseline
+```
+
+Phase 18 mask evaluator는 다음 계약으로 구현한다.
+
+```text
+Qwen prediction
+  → run_dir / variant / image_id / original_mask_index
+  → Phase 14 masks.npz
+  → bool mask
+  → COCO compressed RLE
+  → LVIS category_id + score
+  → LVISEval(iou_type="segm")
+```
+
+---
+
+### 20. 결과물 경로
+
+```text
+SAM evaluation/phase17_controlled_sam_oed/
+├── gt/
+│   └── lvis_v1_val_phase14_subset.json
+├── inputs/
+│   ├── top5/
+│   └── topall/
+├── qwen_redbox/
+│   ├── top5/
+│   └── topall/
+├── eval_lvis_map/
+│   ├── top5_subsetgt/
+│   ├── topall_subsetgt/
+│   ├── topall_ablation/
+│   └── topall_visual_subsetgt/
+└── report_visualizations/
+    ├── phase17b_bbox_ap_overview.png
+    ├── phase17b_size_stratified_bbox_metrics.png
+    ├── phase17b_bbox_ablation_summary.png
+    └── phase17b_000000000632_topall_4variant_montage.jpg
+```
+
+시각화 재생성 스크립트:
+
+```text
+WGSM/visualize_phase17_controlled_results.py
+```

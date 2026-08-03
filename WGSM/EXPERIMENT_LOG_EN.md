@@ -264,7 +264,7 @@ This supports the current decision not to use H3-only selective CoT.
 
 ---
 
-## Phase 17 Plan: Error Taxonomy
+## Phase 17A: Open-Ended Error Taxonomy
 
 Phase 17 splits end-to-end open-ended failures into interpretable buckets.
 
@@ -364,7 +364,7 @@ bad mask + non-evaluable label
 
 ---
 
-## Current Research Direction
+### Phase 17A Interim Research Direction
 
 The most productive next direction is not to immediately scale the VLM labeling
 system blindly. The better next step is to make the error decomposition explicit:
@@ -380,4 +380,337 @@ Once the bottleneck is clearly separated, the project can decide whether to:
 2. tune postprocess,
 3. improve VLM prompt/label normalization,
 4. or scale toward a full open-ended object detection evaluation.
+```
+
+---
+
+## Phase 17B: Controlled SAM-OED Evaluation with Existing Phase 14 Proposals
+
+Run date: July 31, 2026
+Analysis and documentation: August 3, 2026
+
+### Purpose and Experimental Question
+
+Previous phases established that WGSM changes class-agnostic SAM proposal recall,
+especially under a fixed point-prompt budget. Phase 17B asks a stricter downstream
+question:
+
+> When the SAM checkpoint, point budget, inference path, postprocessor, VLM,
+> category mapper, and LVIS evaluator are held fixed, does changing only the
+> point-selection strategy improve end-to-end open-ended detection AP/AR?
+
+The official Seher `SAM_box_proposal.py` path was intentionally excluded from this
+controlled comparison. It uses automatic/box-style proposal generation and its own
+proposal thresholds, crop strategy, and NMS. Re-running it as a direct baseline
+would change several variables at once. Instead, Phase 17B reuses the already
+generated Phase 14 point-prompt masks so that the comparison isolates the proposal
+allocation policy as closely as possible.
+
+### Compared Variants
+
+| Variant | Interpretation |
+|---|---|
+| `DenseGrid-128` | Fixed dense-grid baseline with 128 point prompts |
+| `UniformOnly-128` | Internal uniform-only Budget Controller baseline |
+| `Hybrid-M32-raw-u0.75` | 75% uniform + 25% WGSM weighted prompts, raw stage quality |
+| `Hybrid-M32-rank_percentile-u0.75` | Same budget split with stage-local percentile normalization |
+
+All variants use exactly 128 SAM point prompts per image.
+
+### Controlled Conditions
+
+| Component | Shared setting |
+|---|---|
+| SAM checkpoint | SAM 2.1 Large |
+| SAM inference | Batched point-prompt inference |
+| SAM wrapper confidence | `conf=0.0` to prevent silent filtering |
+| Point budget | 128 |
+| Postprocessor | Identical `PostprocessConfig` |
+| Quality threshold | predicted IoU score >= 0.5 |
+| Mask area limits | >= 16 px and <= 98% of image area |
+| Duplicate removal | IoU 0.92 and area similarity 0.92 |
+| Containment preservation | 0.85 |
+| VLM | Qwen3-VL-4B-Instruct |
+| Prompt | Identical red-box prompt |
+| Category mapping | CLIP ViT-L/14 to 1,203 LVIS categories |
+| Ground truth | LVIS v1 validation annotations |
+| Official evaluator | `LVISEval`, `iou_type="bbox"`, `maxDets=300` |
+
+### Evaluation Subset
+
+The Phase 14 manifest contains 400 images. Of those, 389 are present in the LVIS
+validation image set and are therefore evaluable.
+
+```text
+Phase 14 images          : 400
+LVIS-valid images        : 389
+LVIS GT instances        : 4,155
+represented categories   : 367 / 1,203
+```
+
+| LVIS frequency group | Represented categories | GT instances |
+|---|---:|---:|
+| rare | 6 | 27 |
+| common | 64 | 208 |
+| frequent | 297 | 3,920 |
+
+The subset is strongly frequent-category dominated. Rare-category AP is therefore
+high variance and should not be treated as a stable headline result. The image IDs
+are also close to ascending order rather than a seeded stratified sample, so a
+larger random held-out evaluation remains necessary.
+
+### End-to-End Pipeline
+
+```text
+point-selection variant
+    -> SAM point-prompt masks
+    -> shared postprocessor
+    -> top-5 or top-all proposal selection
+    -> Qwen red-box labeling
+    -> CLIP-to-LVIS category mapping
+    -> confidence fusion
+    -> official LVIS bbox AP/AR
+```
+
+`top-5` sends only the five highest-SAM-score proposals per image to the VLM.
+`top-all` sends every postprocessed proposal, averaging approximately 34--39
+proposals per image.
+
+| Variant | Top-all proposals | Mean/image | Unknown labels | Unknown rate |
+|---|---:|---:|---:|---:|
+| DenseGrid-128 | 13,622 | 34.05 | 4,281 | 31.43% |
+| UniformOnly-128 | 14,077 | 35.19 | 4,706 | 33.43% |
+| Hybrid-M32-raw-u0.75 | 15,596 | 38.99 | 5,646 | 36.20% |
+| Hybrid-M32-rank-u0.75 | 15,600 | 39.00 | 5,660 | 36.28% |
+
+### Metric Definitions
+
+The main LVIS AP averages precision over ten IoU thresholds:
+
+$$
+AP = \frac{1}{10}\sum_{t \in \{0.50,0.55,\ldots,0.95\}} AP_t.
+$$
+
+- `AP50` and `AP75` evaluate localization/classification at IoU 0.50 and 0.75.
+- `APs`, `APm`, and `APl` use the standard small, medium, and large object bins.
+- `AR@300` averages recall over IoU 0.50--0.95 with at most 300 detections/image.
+- `ARs`, `ARm`, and `ARl` are the corresponding size-stratified recalls.
+
+These Phase 17B numbers are **bounding-box metrics**. They are not mask AP/AR.
+Official segmentation evaluation is handled separately in Phase 18 by restoring
+the original masks from `masks.npz` through `original_mask_index`.
+
+### Overall Result
+
+![Phase 17B bbox AP overview](<SAM evaluation/phase17_controlled_sam_oed/report_visualizations/phase17b_bbox_ap_overview.png>)
+
+The result has three clear regimes:
+
+```text
+top-5, top-N=1        : AP about 6.3--7.5
+top-all, top-N=1      : AP about 14.1--14.6
+top-all, top-N=3      : AP about 16.0--16.6
+```
+
+The dominant gain comes from retaining more proposals. Allowing additional LVIS
+category hypotheses per proposal gives a second, smaller gain.
+
+### Top-5 Results
+
+| Variant | AP | AP50 | AP75 | APs | APm | APl | AR@300 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 6.274 | 7.218 | 6.338 | 0.007 | 5.502 | 24.411 | 7.176 |
+| UniformOnly-128 | 7.278 | 8.289 | 7.546 | 0.525 | 7.048 | 25.168 | 8.112 |
+| Hybrid-M32-raw-u0.75 | 7.216 | 8.549 | 7.134 | 0.082 | 7.210 | **25.769** | 8.164 |
+| Hybrid-M32-rank-u0.75 | **7.497** | **8.812** | 7.457 | **0.546** | **7.432** | 25.652 | **8.413** |
+
+Rank-percentile is the strongest policy when the VLM budget is tightly capped at
+five proposals per image. This agrees with the earlier observation that percentile
+normalization changes the first few selected representatives more strongly than it
+changes the full surviving proposal set.
+
+### Top-All, Top-1 Results
+
+| Variant | AP | AP50 | AP75 | APs | APm | APl | AR@300 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| DenseGrid-128 | 14.125 | 17.936 | 14.665 | 2.638 | 23.817 | 32.868 | 18.281 |
+| UniformOnly-128 | 14.271 | 18.480 | 14.827 | 2.593 | **24.318** | 32.692 | 18.321 |
+| Hybrid-M32-raw-u0.75 | **14.610** | **19.100** | **14.976** | **3.116** | 23.160 | **33.640** | **18.801** |
+| Hybrid-M32-rank-u0.75 | 14.487 | 18.773 | 14.823 | 3.063 | 23.295 | 33.580 | 18.772 |
+
+With all surviving proposals available, raw quality becomes the best overall
+configuration. Relative to UniformOnly, it gains 0.339 AP and 0.480 AR points.
+The improvement is concentrated in small and large objects; UniformOnly remains
+slightly better for medium objects.
+
+![Phase 17B size-stratified bbox metrics](<SAM evaluation/phase17_controlled_sam_oed/report_visualizations/phase17b_size_stratified_bbox_metrics.png>)
+
+This size-dependent trade-off is important: WGSM does not uniformly dominate the
+baseline. It reallocates a fixed prompt budget toward structures that benefit small
+and large object coverage, while regular uniform coverage remains competitive for
+medium objects.
+
+### Confidence-Fusion Ablation
+
+| Variant | CLIP only AP | CLIP x SAM AP | CLIP x SAM x VLM AP |
+|---|---:|---:|---:|
+| DenseGrid-128 | 12.021 | 13.675 | 14.125 |
+| UniformOnly-128 | 12.440 | 13.816 | 14.271 |
+| Hybrid-M32-raw-u0.75 | 12.623 | 14.230 | **14.610** |
+| Hybrid-M32-rank-u0.75 | 12.631 | 14.233 | 14.487 |
+
+Both SAM and VLM confidence add useful ranking information. AR remains unchanged
+in this top-1 comparison because the same proposal-category pairs are emitted; the
+fusion changes confidence ordering, not proposal coverage.
+
+### Category-Hypothesis Top-N Ablation
+
+| Variant | Top-1 AP | Top-3 AP | Gain | Top-3 AR@300 |
+|---|---:|---:|---:|---:|
+| DenseGrid-128 | 14.125 | 16.197 | +2.072 | 21.820 |
+| UniformOnly-128 | 14.271 | 15.987 | +1.716 | 21.581 |
+| Hybrid-M32-raw-u0.75 | **14.610** | **16.622** | +2.012 | 22.159 |
+| Hybrid-M32-rank-u0.75 | 14.487 | 16.481 | +1.994 | **22.165** |
+
+![Phase 17B bbox ablation summary](<SAM evaluation/phase17_controlled_sam_oed/report_visualizations/phase17b_bbox_ablation_summary.png>)
+
+Top-3 consistently improves AP, indicating that category ambiguity is a genuine
+open-ended bottleneck. However, it emits roughly three category predictions per
+proposal. It therefore increases the category-hypothesis budget even though the
+SAM query budget stays fixed, and must be reported separately from top-1.
+
+The current best bbox configuration is:
+
+```text
+Hybrid-M32-raw-u0.75 + top-all + product fusion + category top-N=3
+AP = 16.622
+```
+
+### Visual-CLIP Ablation
+
+A naive equal-weight text/visual CLIP fusion changed about 10.2% of category
+assignments but reduced AP for all four variants:
+
+| Variant | Product AP | Visual-fusion AP | Delta |
+|---|---:|---:|---:|
+| DenseGrid-128 | 14.125 | 13.892 | -0.232 |
+| UniformOnly-128 | 14.271 | 14.104 | -0.166 |
+| Hybrid-M32-raw-u0.75 | 14.610 | 13.991 | -0.619 |
+| Hybrid-M32-rank-u0.75 | 14.487 | 14.014 | -0.473 |
+
+The visual branch is not useless merely because labels change, but the current
+50:50 fusion is not calibrated well enough to adopt.
+
+### Raw vs Rank Overlap
+
+Raw and rank-percentile share approximately 93.7% of final top-all boxes. Their
+uniform proposal Jaccard overlap is 96.2%, while their weighted-proposal overlap is
+70.7%. Among 14,402 shared proposals, Qwen labels agree in 99.88% of cases.
+
+Therefore, the small end-to-end raw/rank gap is not VLM randomness. The two methods
+modify mainly the weighted quarter of the query budget, while most proposals remain
+shared.
+
+### Unknown-Label Audit
+
+Unknown proposals were matched class-agnostically against LVIS GT boxes:
+
+| Variant | Unknown proposals with IoU >= 0.5 | Unique GT covered by unknowns |
+|---|---:|---:|
+| DenseGrid-128 | 6.0% | 208 |
+| UniformOnly-128 | 5.4% | 213 |
+| Hybrid-M32-raw-u0.75 | 5.7% | **277** |
+| Hybrid-M32-rank-u0.75 | 5.5% | 270 |
+
+Most unknown proposals are not strong GT overlaps, so retrying every unknown label
+would be inefficient. Yet the raw hybrid covers 1,604 unique GT objects before
+requiring a known label, versus 1,489 for UniformOnly (+115, +7.7%). After unknowns
+are removed, the gap shrinks to +57 GT objects. Part of WGSM's proposal-coverage
+gain is therefore lost at the VLM-labeling stage.
+
+Within raw hybrid unknowns, H1 and H3 have higher GT-overlap rates than uniform:
+
+```text
+uniform : 4.5%
+H1      : 9.1%
+H2      : 6.2%
+H3      : 7.2%
+```
+
+This supports targeted unknown recovery for high-quality weighted proposals, not a
+blanket retry of every unknown.
+
+### Qualitative Controlled Comparison
+
+The weekend run saved 3,200 Qwen red-box visualizations: 1,600 for top-5 and 1,600
+for top-all. The following montage compares all four top-all variants on LVIS image
+`000000000632`.
+
+![Phase 17B image 632 four-variant montage](<SAM evaluation/phase17_controlled_sam_oed/report_visualizations/phase17b_000000000632_topall_4variant_montage.jpg>)
+
+The scene contains large furniture and many small or part-level objects. Dense and
+uniform policies preserve regular spatial coverage, whereas both hybrid policies
+add weighted proposals around drawers, books, plants, lamps, and other structured
+regions. The montage also exposes the common downstream errors: duplicate boxes,
+semantic granularity ambiguity such as `book` versus `bookshelf`, and context-driven
+labels.
+
+To avoid committing all 3,200 generated visualizations, six additional raw-hybrid
+top-all scenes were selected as a compact qualitative gallery. They cover cluttered
+indoor objects (`139`), whole-part granularity on a bear (`285`), a clear stop-sign
+case (`724`), duplicate teddy-bear proposals (`776`), dense small tabletop objects
+(`2157`), and bus/part-level labels (`5037`).
+
+![Phase 17B representative image 139](<SAM evaluation/phase17_controlled_sam_oed/qwen_redbox/topall/visualizations/phase17_controlled_Hybrid-M32-raw-u0.75_topall_redbox/000000000139.jpg>)
+
+![Phase 17B representative image 285](<SAM evaluation/phase17_controlled_sam_oed/qwen_redbox/topall/visualizations/phase17_controlled_Hybrid-M32-raw-u0.75_topall_redbox/000000000285.jpg>)
+
+![Phase 17B representative image 724](<SAM evaluation/phase17_controlled_sam_oed/qwen_redbox/topall/visualizations/phase17_controlled_Hybrid-M32-raw-u0.75_topall_redbox/000000000724.jpg>)
+
+![Phase 17B representative image 776](<SAM evaluation/phase17_controlled_sam_oed/qwen_redbox/topall/visualizations/phase17_controlled_Hybrid-M32-raw-u0.75_topall_redbox/000000000776.jpg>)
+
+![Phase 17B representative image 2157](<SAM evaluation/phase17_controlled_sam_oed/qwen_redbox/topall/visualizations/phase17_controlled_Hybrid-M32-raw-u0.75_topall_redbox/000000002157.jpg>)
+
+![Phase 17B representative image 5037](<SAM evaluation/phase17_controlled_sam_oed/qwen_redbox/topall/visualizations/phase17_controlled_Hybrid-M32-raw-u0.75_topall_redbox/000000005037.jpg>)
+
+### Decisions
+
+```text
+Representative full-budget policy : Hybrid-M32-raw-u0.75
+Best tight top-5 policy            : Hybrid-M32-rank-percentile-u0.75
+Preferred confidence fusion       : CLIP x SAM x VLM
+Current best bbox setting          : top-all + product + category top-N=3
+Rejected for now                   : naive 50:50 visual-CLIP fusion
+Not justified                      : H3-only selective CoT
+Inefficient                        : retrying every unknown label
+```
+
+### Limitations and Next Steps
+
+1. Phase 17B reports bbox AP/AR, not segmentation AP/AR.
+2. Raw versus rank differs by only 0.123 AP in top-all top-1; paired image bootstrap
+   confidence intervals are required.
+3. The 389-image subset is not a seeded stratified random sample and contains only
+   27 rare-category instances.
+4. Top-N=3 changes the category-hypothesis budget and is not directly equivalent to
+   top-N=1.
+5. A held-out random 1,000-image evaluation is required before a generalization
+   claim.
+
+Immediate priority:
+
+```text
+1. official LVIS segmentation AP/AR from restored Phase 14 masks
+2. proposal-budget curve over K={1,3,5,10,20,30,all}
+3. category-hypothesis curve over top-N={1,2,3,4}
+4. paired bootstrap confidence intervals
+5. targeted recovery of promising unknown weighted proposals
+6. random held-out evaluation
+7. manifest-controlled SAM automatic-proposal external baseline
+```
+
+Reproducible summary figures are generated by:
+
+```text
+WGSM/visualize_phase17_controlled_results.py
 ```
