@@ -79,6 +79,20 @@ def find_one(folder: Path, pattern: str) -> Path:
     return matches[0]
 
 
+def resolve_mapped_path(path_value: str, phase17: Path) -> Path:
+    """Resolve remote absolute diagnostics paths through a mounted repo too."""
+    path = Path(path_value)
+    if path.is_file():
+        return path
+    parts = path.parts
+    if "eval_lvis_map" in parts:
+        index = parts.index("eval_lvis_map")
+        mounted = phase17 / Path(*parts[index:])
+        if mounted.is_file():
+            return mounted
+    raise SystemExit(f"Mapped predictions not found: {path}")
+
+
 def percentile(values: list[int], quantile: float) -> float:
     return float(np.percentile(np.asarray(values, dtype=np.float64), quantile))
 
@@ -96,9 +110,9 @@ def collect(phase17: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
             diagnostics_path = find_one(folder, "*_mask_diagnostics.json")
             metrics = load_json(metrics_path)
             diagnostics = load_json(diagnostics_path)
-            mapped_path = Path(str(diagnostics["mapped_predictions"]))
-            if not mapped_path.is_file():
-                raise SystemExit(f"Mapped predictions not found: {mapped_path}")
+            mapped_path = resolve_mapped_path(
+                str(diagnostics["mapped_predictions"]), phase17
+            )
             mapped = load_json(mapped_path)
             if not isinstance(mapped, list):
                 raise SystemExit(f"Mapped prediction payload is not a list: {mapped_path}")
@@ -256,14 +270,27 @@ def plot_budget_efficiency(rows: list[dict[str, Any]], output: Path) -> None:
             axis.plot(xs, ys, marker="o", linewidth=2.2, color=COLORS[variant], label=SHORT[variant])
             for top_n, x, y in zip(TOP_NS, xs, ys):
                 axis.annotate(f"N={top_n}", (x, y), xytext=(4, 4), textcoords="offset points", fontsize=7)
-        axis.axvline(MAX_DETS, color="#777777", linestyle="--", linewidth=1.2, label="LVIS maxDets=300")
         axis.set_xlabel("Mean category predictions per image")
         axis.set_ylabel(f"{metric} (%)")
         axis.set_title(title, fontweight="bold")
         axis.grid(alpha=0.24)
     axes[0].legend(fontsize=8)
+    top4 = [row for row in rows if int(row["top_n"]) == 4]
+    maxima = ", ".join(
+        f"{SHORT[row['variant']]}={int(row['predictions_per_image_max'])}"
+        for row in top4
+    )
+    over_count = sum(int(row["images_over_maxdets_300"]) for row in top4)
     fig.suptitle("Phase 21 Category-Budget Efficiency", fontsize=15, fontweight="bold")
-    fig.tight_layout(rect=(0, 0, 1, 0.94))
+    fig.text(
+        0.5,
+        0.015,
+        f"LVIS maxDets=300 is a per-image cap (x-axis shows means). "
+        f"Top-N=4 per-image maxima: {maxima}; total variant-image cases over 300: {over_count}.",
+        ha="center",
+        fontsize=8,
+    )
+    fig.tight_layout(rect=(0, 0.05, 1, 0.94))
     fig.savefig(output, dpi=180)
     plt.close(fig)
 
