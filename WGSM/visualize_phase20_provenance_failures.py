@@ -43,10 +43,10 @@ def read_csv(path: Path) -> list[dict[str, str]]:
 def coarse_failure(stage: str) -> str:
     if stage == "success":
         return "Success"
-    if stage == "no_point_coverage":
-        return "No point"
-    if stage == "sam_mask_failure":
-        return "SAM mask"
+    if stage == "no_usable_raw_mask_no_point":
+        return "No raw mask / no point"
+    if stage == "no_usable_raw_mask_with_point":
+        return "No raw mask / point present"
     if stage.startswith("postprocess_"):
         return "Postprocess"
     return "VLM / mapping"
@@ -60,7 +60,13 @@ def plot_failure_taxonomy(run_dir: Path) -> Path:
         if float(row["iou_threshold"]) == 0.5 and row["size_bucket"] == "all"
     ]
     variants = [variant for variant in VARIANT_ORDER if any(r["variant"] == variant for r in selected)]
-    categories = ("Success", "No point", "SAM mask", "Postprocess", "VLM / mapping")
+    categories = (
+        "Success",
+        "No raw mask / no point",
+        "No raw mask / point present",
+        "Postprocess",
+        "VLM / mapping",
+    )
     colors = ("#54A24B", "#E45756", "#F2CF5B", "#4C78A8", "#B279A2")
     values = {variant: defaultdict(float) for variant in variants}
     for row in selected:
@@ -96,13 +102,12 @@ def plot_failure_taxonomy(run_dir: Path) -> Path:
     return output
 
 
-def plot_oracle_funnel(run_dir: Path) -> Path:
+def plot_stage_oracles(run_dir: Path) -> Path:
     rows = read_csv(run_dir / "phase20_oracle_stage_summary.csv")
     variants = [variant for variant in VARIANT_ORDER if any(r["variant"] == variant for r in rows)]
     sizes = ("small", "medium", "large", "all")
     stages = (
-        ("point_coverage_rate", "Point coverage"),
-        ("inside_raw_mask_oracle_rate", "Inside-point SAM oracle"),
+        ("raw_any_mask_oracle_rate", "Any raw SAM mask"),
         ("postprocess_mask_oracle_rate", "Postprocess mask oracle"),
         ("final_class_aware_hit_rate", "Final class-aware hit"),
     )
@@ -130,9 +135,13 @@ def plot_oracle_funnel(run_dir: Path) -> Path:
         axis.set_ylabel("Oracle/hit rate (%)")
         axis.grid(alpha=0.22)
     axes[0, 0].legend(fontsize=8)
-    fig.suptitle("Phase 20 Stage-wise Oracle Funnel at IoU 0.50", fontsize=15, fontweight="bold")
+    fig.suptitle(
+        "Phase 20 Causal Stage Oracles at IoU 0.50",
+        fontsize=15,
+        fontweight="bold",
+    )
     fig.tight_layout(rect=(0, 0, 1, 0.95))
-    output = run_dir / "phase20_oracle_funnel_iou50.png"
+    output = run_dir / "phase20_stage_oracles_iou50.png"
     fig.savefig(output, dpi=180)
     plt.close(fig)
     return output
@@ -173,7 +182,7 @@ def main() -> None:
     run_dir = args.run_dir.resolve()
     outputs = (
         plot_failure_taxonomy(run_dir),
-        plot_oracle_funnel(run_dir),
+        plot_stage_oracles(run_dir),
         plot_paired_outcomes(run_dir),
     )
     for output in outputs:

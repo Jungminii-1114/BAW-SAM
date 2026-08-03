@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Decompose each LVIS GT outcome across the frozen Phase 14/17 pipeline.
 
-Stages are evaluated without new inference:
-point coverage -> raw SAM mask -> postprocess -> VLM label/LVIS mapping -> hit.
+The causal stages are evaluated without new inference:
+any raw SAM mask -> postprocess -> VLM label/LVIS mapping -> hit.
+
+Point-in-GT coverage is retained as an independent diagnostic.  It is not a
+causal gate because a point outside (or on the discretized boundary of) a GT
+mask can still prompt SAM to return a mask that overlaps that GT.
 """
 
 from __future__ import annotations
@@ -358,12 +362,14 @@ def analyze_case(
             final_hit = final_index is not None
             if final_hit:
                 failure = "success"
-            elif inside_indices.size == 0:
-                failure = "no_point_coverage"
-            elif inside_iou < threshold:
-                failure = "sam_mask_failure"
+            elif raw_iou < threshold:
+                # Point coverage is useful for diagnosing *why* the raw mask
+                # oracle failed, but it is not a prerequisite for a valid SAM
+                # mask.  Outside/boundary prompts can still segment the GT.
+                suffix = "with_point" if inside_indices.size else "no_point"
+                failure = f"no_usable_raw_mask_{suffix}"
             elif not good_kept:
-                reason = removal_reason(inside_index, partitions)
+                reason = removal_reason(raw_index, partitions)
                 failure = f"postprocess_{reason}_removal"
             else:
                 labels = [str(qwen_by_index[index].get("vlm_label") or "") for index in good_kept]
@@ -465,6 +471,9 @@ def oracle_summary(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "size_bucket": size,
                     "gt_count": total,
                     "point_coverage_rate": np.mean([row["point_coverage"] for row in group]),
+                    "raw_any_mask_oracle_rate": np.mean(
+                        [row["raw_best_iou"] >= threshold for row in group]
+                    ),
                     "inside_raw_mask_oracle_rate": np.mean(
                         [row["inside_best_iou"] >= threshold for row in group]
                     ),
@@ -715,6 +724,12 @@ def main() -> None:
         },
         "dense_small_gt_threshold": 20,
         "dense_image_ids": sorted(image_id for image_id in dense_ids if image_id in selected_set),
+        "failure_taxonomy_version": "v2_any_raw_mask_causal_chain",
+        "failure_taxonomy_note": (
+            "Causal stages are any raw SAM mask -> postprocess -> VLM/LVIS mapping "
+            "-> final hit. Point-in-GT coverage is diagnostic only and subdivides "
+            "raw-mask failures; it is not treated as a required causal gate."
+        ),
         "ranking_note": (
             "Ranking is not assigned as a GT recall failure stage because each image "
             "has fewer than the LVIS maxDets=300; score ordering affects precision/AP "
