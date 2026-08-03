@@ -957,3 +957,216 @@ WGSM/visualize_phase18_lvis_mask_results.py
 SAM evaluation/phase17_controlled_sam_oed/eval_lvis_mask/
 SAM evaluation/phase17_controlled_sam_oed/report_visualizations/phase18_*
 ```
+
+---
+
+## Phase 19 — Image-Paired Bootstrap Validation
+
+### Purpose and Pre-Registered Design
+
+Phase 19 tested whether the observed Phase 18 gains were stable to image sampling.
+The resampling unit was the image, and every variant shared the same resampled image
+indices within a bootstrap replicate. The analysis used 1,000 replicates and seed
+20260803.
+
+The confirmatory sequence was frozen before the analysis:
+
+1. primary: Hybrid-M32-raw-u0.75 AP > UniformOnly-128 AP;
+2. key secondary: APs was confirmatory only if the primary gate passed;
+3. method-selection and diagnostic families were secondary/exploratory;
+4. Holm correction was applied within the method-selection family;
+5. APr was excluded from headline inference because of sparse, quantized rare-category GT.
+
+The full plan is stored at:
+
+```text
+SAM evaluation/phase19_paired_bootstrap/PHASE19_ANALYSIS_PLAN.md
+```
+
+### Main Results
+
+| Hypothesis | Observed delta | Bootstrap 95% CI | P(delta > 0) | Decision |
+|---|---:|---:|---:|---|
+| Raw − Uniform, AP | +0.556 pp | [-0.200, +1.465] | 0.928 | not supported |
+| Raw − Uniform, APs | +0.736 pp | [+0.190, +1.768] | 0.992 | exploratory; primary gate closed |
+
+The overall AP advantage was positive but its confidence interval crossed zero.
+The 389-image experiment therefore does not support a confirmatory claim that Raw
+outperforms Uniform in overall AP.
+
+The APs interval was entirely positive and provides a strong small-object signal.
+Under the pre-registered fixed-sequence rule, however, it remains exploratory because
+the primary AP gate did not pass.
+
+Method-selection comparisons were also not Holm-significant:
+
+| Comparison | Metric | Observed delta | 95% CI |
+|---|---|---:|---:|
+| Raw − DenseGrid | AP | +0.793 pp | [-0.029, +1.333] |
+| Raw − DenseGrid | APs | +0.761 pp | [+0.074, +1.314] |
+| Raw − Rank | AP | +0.219 pp | [-0.028, +0.369] |
+| Raw − Rank | APs | +0.138 pp | [-0.042, +0.271] |
+
+The correct conclusion is therefore directional rather than confirmatory: WGSM shows
+a recurring small-object signal, but overall AP superiority requires larger held-out
+validation.
+
+![Phase 19 bootstrap effect forest](<SAM evaluation/phase19_paired_bootstrap/run_seed20260803/phase19_effect_forest.png>)
+
+![Phase 19 primary delta distributions](<SAM evaluation/phase19_paired_bootstrap/run_seed20260803/phase19_primary_delta_distributions.png>)
+
+---
+
+## Phase 20 — GT/Query Provenance and Causal Failure Decomposition
+
+### Purpose
+
+Phase 20 reused the frozen Phase 14/17 masks, queries, postprocess partitions, Qwen
+labels, and LVIS mappings. No new SAM or Qwen inference was performed.
+
+The analysis asked where each LVIS GT first failed:
+
+```text
+any usable raw SAM mask
+-> usable mask after postprocess
+-> successful VLM label / LVIS mapping
+-> final class-aware hit
+```
+
+Evaluation coverage:
+
+| Item | Value |
+|---|---:|
+| Images | 389 |
+| Variants | 4 |
+| Cases | 1,556 |
+| LVIS GT annotations | 4,155 |
+| IoU thresholds | 0.50, 0.75 |
+| Detailed rows | 33,240 |
+| Dense-small diagnostic images | 27 |
+
+### Taxonomy Correction
+
+The initial v1 taxonomy incorrectly treated a point inside the GT as a mandatory
+causal gate. An outside or boundary point can still prompt SAM to return a mask that
+overlaps the GT. This was directly exposed by postprocess oracle rates exceeding the
+inside-point raw-mask oracle rates.
+
+The final v2 taxonomy uses any raw mask as the causal mask-stage oracle. Point
+coverage remains an independent diagnostic and subdivides raw-mask failures into:
+
+- `no_usable_raw_mask_no_point`;
+- `no_usable_raw_mask_with_point`.
+
+Final taxonomy identifier:
+
+```text
+v2_any_raw_mask_causal_chain
+```
+
+### Causal Stage Results at IoU 0.50
+
+| Variant | Point coverage | Any raw-mask oracle | Postprocess oracle | Final class-aware hit |
+|---|---:|---:|---:|---:|
+| DenseGrid-128 | 43.44% | 39.04% | 37.86% | 19.90% |
+| UniformOnly-128 | 43.49% | 38.48% | 37.26% | 19.57% |
+| **Hybrid-M32-raw-u0.75** | **47.22%** | **41.68%** | **40.43%** | **20.41%** |
+| Hybrid-M32-rank-percentile-u0.75 | 47.20% | 41.54% | 40.29% | 20.10% |
+
+Relative to Uniform, Hybrid-Raw gained 3.73 pp in point coverage, 3.20 pp in the
+raw-mask oracle, 3.18 pp after postprocess, and 0.84 pp in final class-aware hits.
+This localizes the WGSM contribution to point allocation and mask proposal, while also
+showing that much of the proposal gain is lost downstream.
+
+![Phase 20 causal stage oracles](<SAM evaluation/phase20_provenance_failure_analysis/run_389img_core4_v2/phase20_stage_oracles_iou50.png>)
+
+### Earliest-Failure Taxonomy at IoU 0.50
+
+| Variant | Success | No raw mask / no point | No raw mask / point present | Postprocess | VLM/mapping |
+|---|---:|---:|---:|---:|---:|
+| DenseGrid | 19.90% | 52.37% | 8.59% | 1.18% | 17.95% |
+| Uniform | 19.57% | 52.90% | 8.62% | 1.23% | 17.69% |
+| Hybrid-Raw | **20.41%** | **49.48%** | 8.83% | 1.25% | 20.02% |
+| Hybrid-Rank | 20.10% | 49.53% | 8.93% | 1.25% | 20.19% |
+
+The dominant bottleneck is still the absence of a usable raw mask. Hybrid reduces the
+largest failure category, no raw mask with no covered point, by roughly 3.4 pp.
+Postprocess causes only about 1.2% of all-GT failures, although it matters more in the
+dense-medium subset. VLM/mapping is the second major bottleneck.
+
+![Phase 20 earliest failure taxonomy](<SAM evaluation/phase20_provenance_failure_analysis/run_389img_core4_v2/phase20_failure_taxonomy_iou50.png>)
+
+### Small-Object Localization of the WGSM Gain
+
+For 2,421 small GT annotations:
+
+- Uniform raw-mask oracle: 11.52%;
+- Hybrid-Raw raw-mask oracle: 16.81% (+5.29 pp);
+- Uniform final hit: 3.26%;
+- Hybrid-Raw final hit: 4.30% (+1.04 pp).
+
+This directly explains the recurring positive APs/ARs direction observed in Phase 19.
+The strongest demonstrated contribution of WGSM is small-object proposal coverage.
+
+### Paired GT Wins and Losses
+
+| Comparator | Raw only | Comparator only | Shared hit | Shared miss | Net Raw gain |
+|---|---:|---:|---:|---:|---:|
+| DenseGrid | 157 | 136 | 691 | 3,171 | +21 |
+| Uniform | 160 | 125 | 688 | 3,182 | +35 |
+| Hybrid-Rank | 17 | 4 | 831 | 3,303 | +13 |
+
+Raw and Rank agree on almost all GTs. Raw-only hits were attributed to H1 (8), H3 (5),
+and uniform (4), whereas Rank-only hits came from H3 (2), H2 (1), and H1 (1).
+Raw remains the conservative representative configuration, but Phase 19 does not
+support claiming a statistically significant Raw-over-Rank AP advantage.
+
+![Phase 20 paired GT wins and losses](<SAM evaluation/phase20_provenance_failure_analysis/run_389img_core4_v2/phase20_paired_wins_losses_iou50.png>)
+
+### Dense-Medium Diagnosis
+
+The 27 dense-small images contained 279 medium GT annotations.
+
+| Variant | Point coverage | Raw-mask oracle | Postprocess oracle | Final hit |
+|---|---:|---:|---:|---:|
+| DenseGrid | **78.14%** | **70.97%** | **68.46%** | 35.13% |
+| Uniform | 76.70% | 67.74% | 66.67% | **36.56%** |
+| Hybrid-Raw | 76.70% | 68.10% | 64.87% | 34.77% |
+| Hybrid-Rank | 76.70% | 67.38% | 64.52% | 34.05% |
+
+Hybrid-Raw slightly exceeds Uniform before postprocess but falls 1.80 pp behind after
+postprocess; the final gap is nearly identical. The Raw-versus-Uniform dense-medium
+reversal is therefore primarily a postprocess-stage problem, not a point-coverage
+problem.
+
+DenseGrid has the best postprocess oracle but falls behind Uniform at the final stage,
+indicating an additional labeling/mapping/ranking efficiency issue for DenseGrid.
+
+### Final Interpretation and Next Steps
+
+1. WGSM's contribution is localized to raw mask proposal, especially for small GTs.
+2. Overall AP superiority remains unconfirmed by Phase 19.
+3. The largest bottleneck is still the lack of a usable raw mask.
+4. VLM/mapping is the second major bottleneck.
+5. Global postprocess loss is small, but the dense-medium subset requires a targeted
+   postprocess audit.
+6. Hybrid-M32-raw-u0.75 remains the most defensible representative variant, without a
+   claim of statistically significant superiority over Rank.
+
+The next core experiments are:
+
+1. category top-N={1,2,3,4} cost/performance curve;
+2. multi-scale, candidate-count-controlled wavelet-necessity ablation;
+3. targeted small-object proposal improvement;
+4. dense-medium postprocess provenance audit.
+
+Final artifacts:
+
+```text
+WGSM/evaluate_phase20_provenance_failures.py
+WGSM/visualize_phase20_provenance_failures.py
+SAM evaluation/phase20_provenance_failure_analysis/run_389img_core4_v2/
+```
+
+The v1 failure taxonomy must not be used for papers, presentations, or reports. The
+paired final-hit outcomes remain valid, but all causal-stage reporting must use v2.

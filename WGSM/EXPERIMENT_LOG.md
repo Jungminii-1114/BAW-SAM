@@ -8017,3 +8017,407 @@ SAM evaluation/phase17_controlled_sam_oed/report_visualizations/
 ├── phase18_mask_vs_bbox_delta.csv
 └── phase18_mask_integrity_summary.json
 ```
+
+---
+
+## Phase 19 — 이미지 단위 Paired Bootstrap 통계 검증
+
+### 1. 실험 목적
+
+Phase 17–18의 389-image controlled SAM-OED 평가에서는
+`Hybrid-M32-raw-u0.75`가 관측값 기준으로 가장 높은 AP를 기록했다.
+그러나 이 차이가 실제 point-selection 신호인지, 평가 이미지 구성에 따른 표본 변동인지 구분하려면
+이미지 단위 paired uncertainty를 계산해야 한다.
+
+Phase 19의 핵심 질문은 다음과 같다.
+
+> 동일한 389개 이미지에서 Hybrid-Raw와 비교군의 성능 차이가
+> 이미지를 다시 표본 추출해도 안정적으로 양수인가?
+
+평가 전에 다음 항목을 사전 동결했다.
+
+- resampling unit: 개별 detection이나 GT가 아니라 **image**
+- paired resampling: 한 bootstrap replicate에서 모든 variant가 같은 image index를 공유
+- bootstrap replicates: 1,000
+- seed: 20260803
+- primary hypothesis: Hybrid-Raw AP > Uniform AP
+- fixed-sequence secondary: primary가 지지될 때에만 APs를 confirmatory로 해석
+- 나머지 metric 및 비교는 secondary/exploratory
+- method-selection family에는 Holm multiple-comparison correction 적용
+- rare-category AP(APr)는 GT 희소성과 양자화 때문에 headline에서 제외
+
+사전 분석 계획:
+
+```text
+SAM evaluation/phase19_paired_bootstrap/PHASE19_ANALYSIS_PLAN.md
+```
+
+### 2. Primary 및 key-secondary 결과
+
+| 가설 | 관측 차이 | Bootstrap 95% CI | P(Δ>0) | 판정 |
+|---|---:|---:|---:|---|
+| Raw − Uniform, AP | +0.556%p | [-0.200, +1.465] | 0.928 | 지지되지 않음 |
+| Raw − Uniform, APs | +0.736%p | [+0.190, +1.768] | 0.992 | primary gate 미통과로 exploratory |
+
+AP의 관측 차이는 양수였지만 95% CI가 0을 포함했다.
+따라서 현재 389-image 결과만으로는 “Hybrid-Raw가 Uniform보다 AP에서 통계적으로 확실히 우수하다”고 주장할 수 없다.
+
+반면 APs는 CI 전체가 양수였다. 이는 small-object 개선 신호가 단순한 한두 이미지의 우연일 가능성이 낮다는 증거다.
+다만 사전 등록된 fixed-sequence 규칙에서 H1이 통과하지 못했으므로,
+APs 결과는 confirmatory success가 아니라 **강한 exploratory signal**로 기록한다.
+
+### 3. Method-selection 결과
+
+| 비교 | Metric | 관측 차이 | Bootstrap 95% CI | Holm 판정 |
+|---|---|---:|---:|---|
+| Raw − DenseGrid | AP | +0.793%p | [-0.029, +1.333] | 비유의 |
+| Raw − DenseGrid | APs | +0.761%p | [+0.074, +1.314] | 비유의 |
+| Raw − Rank | AP | +0.219%p | [-0.028, +0.369] | 비유의 |
+| Raw − Rank | APs | +0.138%p | [-0.042, +0.271] | 비유의 |
+
+개별 CI만 보면 Raw − DenseGrid APs는 양수지만,
+사전 정의된 method-selection family의 Holm correction 이후에는 유의하지 않았다.
+따라서 이 결과 역시 “일관된 방향성”으로는 해석할 수 있지만 확정적 우위로 과장해서는 안 된다.
+
+### 4. 진단 지표
+
+다음 지표는 exploratory family로 분석했다.
+
+- AP50, AP75
+- APm, APl
+- AR@300, ARs@300, ARm@300, ARl@300
+
+관찰된 주요 방향성은 다음과 같다.
+
+- Raw − Uniform AR@300: +0.953%p, CI [+0.128, +1.986]
+- Raw − Uniform ARs@300: +1.056%p, CI [+0.418, +2.078]
+- Raw − Uniform ARl@300: +2.551%p, CI [+0.800, +3.729]
+- Raw − DenseGrid AR@300: +1.087%p, CI [+0.189, +1.726]
+- Raw − DenseGrid ARs@300: +1.106%p, CI [+0.335, +1.688]
+
+다만 exploratory family 전체에 Holm correction을 적용하면 모두 유의하지 않았다.
+따라서 이 값들은 후속 held-out 실험의 가설을 만드는 용도로만 사용한다.
+
+### 5. Phase 19의 결론
+
+1. Hybrid-Raw의 전체 AP 우위는 현재 표본에서 **확정되지 않았다**.
+2. small-object AP/AR의 양의 신호는 여러 분석에서 반복되며, 후속 검증 가치가 높다.
+3. Raw와 Rank의 차이는 작고 bootstrap CI가 0을 포함하지만, 관측 방향은 대부분 Raw 우세다.
+4. 이후 단계에서는 단순 성능표를 더 늘리기보다, 어느 pipeline stage에서 차이가 만들어지는지 분석해야 한다.
+
+![Phase 19 bootstrap effect forest](<SAM evaluation/phase19_paired_bootstrap/run_seed20260803/phase19_effect_forest.png>)
+
+![Phase 19 primary delta distributions](<SAM evaluation/phase19_paired_bootstrap/run_seed20260803/phase19_primary_delta_distributions.png>)
+
+재현 결과:
+
+```text
+SAM evaluation/phase19_paired_bootstrap/run_seed20260803/
+├── phase19_paired_bootstrap_summary.csv
+├── phase19_paired_bootstrap_summary.json
+├── phase19_effect_forest.png
+└── phase19_primary_delta_distributions.png
+```
+
+---
+
+## Phase 20 — GT/Query Provenance 기반 Causal Failure Decomposition
+
+### 1. 실험 목적
+
+Phase 19는 “성능 차이가 얼마나 안정적인가”를 평가했지만,
+그 차이가 **왜** 발생하는지는 설명하지 못한다.
+
+Phase 20은 동일한 Phase 14/17 산출물을 다시 사용해,
+각 LVIS GT가 pipeline의 어느 단계에서 처음 실패했는지를 추적한다.
+새로운 SAM 또는 Qwen inference는 수행하지 않았다.
+
+확인하고자 한 질문은 다음과 같다.
+
+1. Hybrid의 이득이 실제 point/mask proposal 단계에서 발생하는가?
+2. postprocess가 유효한 mask를 얼마나 제거하는가?
+3. VLM free-form labeling 및 LVIS mapping이 얼마나 큰 병목인가?
+4. Raw와 Rank가 서로 다른 GT를 맞히는가, 아니면 거의 같은 결과인가?
+5. 이전에 발견한 dense-small 이미지의 medium-object 약점은 어느 단계에서 발생하는가?
+
+### 2. 평가 범위와 무결성
+
+| 항목 | 값 |
+|---|---:|
+| 이미지 | 389 |
+| Variant | 4 |
+| Case | 1,556 |
+| LVIS GT annotation | 4,155 |
+| IoU threshold | 0.50, 0.75 |
+| GT × variant × threshold detail rows | 33,240 |
+| Dense-small 진단 이미지 | 27 |
+
+비교 variant:
+
+- DenseGrid-128
+- UniformOnly-128
+- Hybrid-M32-raw-u0.75
+- Hybrid-M32-rank_percentile-u0.75
+
+모든 case가 존재하며 `(variant, image_id)` 중복이나 누락은 없었다.
+
+### 3. 중요한 방법론 수정: point coverage는 causal gate가 아니다
+
+초기 v1 구현에서는 다음 순서를 사용했다.
+
+```text
+GT 내부 point
+→ 그 point에서 생성된 raw SAM mask
+→ postprocess
+→ VLM/LVIS mapping
+→ final hit
+```
+
+그러나 이 정의에는 논리적 문제가 있었다.
+SAM은 GT 경계 또는 GT 외부의 point에서도 해당 GT와 높은 IoU를 갖는 mask를 생성할 수 있다.
+실제로 v1 결과에서 모든 variant의 `postprocess mask oracle`이
+`inside-point raw-mask oracle`보다 높게 나타났다.
+필수 관문이라면 뒤 단계가 앞 단계보다 높아질 수 없으므로,
+이는 기존 funnel이 causal chain이 아니라 서로 다른 진단 지표를 섞었다는 증거다.
+
+v2에서는 causal chain을 다음처럼 수정했다.
+
+```text
+전체 raw SAM masks 중 usable mask 존재
+→ postprocess 후 usable mask 존재
+→ VLM label / LVIS mapping 성공
+→ final class-aware hit
+```
+
+Point-in-GT coverage는 제거하지 않고 다음 두 raw-mask 실패를 구분하는 보조 진단으로 유지했다.
+
+- `no_usable_raw_mask_no_point`
+- `no_usable_raw_mask_with_point`
+
+즉, point coverage 자체를 성공의 필수조건으로 취급하지 않는다.
+
+수정된 taxonomy version:
+
+```text
+v2_any_raw_mask_causal_chain
+```
+
+### 4. IoU 0.50 전체 causal-stage 결과
+
+| Variant | Point coverage (진단) | Any raw-mask oracle | Postprocess oracle | Final class-aware hit |
+|---|---:|---:|---:|---:|
+| DenseGrid-128 | 43.44% | 39.04% | 37.86% | 19.90% |
+| UniformOnly-128 | 43.49% | 38.48% | 37.26% | 19.57% |
+| **Hybrid-M32-raw-u0.75** | **47.22%** | **41.68%** | **40.43%** | **20.41%** |
+| Hybrid-M32-rank-percentile-u0.75 | 47.20% | 41.54% | 40.29% | 20.10% |
+
+Hybrid-Raw의 개선은 최종 VLM 결과에서 갑자기 생기는 것이 아니다.
+이미 point coverage와 raw-mask oracle 단계에서 DenseGrid/Uniform보다 높다.
+
+Uniform 대비 Hybrid-Raw:
+
+- point coverage: +3.73%p
+- raw-mask oracle: +3.20%p
+- postprocess oracle: +3.18%p
+- final class-aware hit: +0.84%p
+
+따라서 WGSM의 object-aware point allocation은 실제로 더 많은 GT에 대해 usable SAM mask를 만든다.
+다만 이 proposal 이득의 상당 부분이 VLM/LVIS 단계까지 전달되지 못한다.
+
+![Phase 20 causal stage oracles](<SAM evaluation/phase20_provenance_failure_analysis/run_389img_core4_v2/phase20_stage_oracles_iou50.png>)
+
+### 5. Earliest-failure taxonomy
+
+IoU 0.50 기준 전체 GT를 상호 배타적 earliest-failure category로 나눴다.
+
+| Variant | 성공 | Raw mask 없음 / no point | Raw mask 없음 / point 있음 | Postprocess | VLM/mapping |
+|---|---:|---:|---:|---:|---:|
+| DenseGrid | 19.90% | 52.37% | 8.59% | 1.18% | 17.95% |
+| Uniform | 19.57% | 52.90% | 8.62% | 1.23% | 17.69% |
+| Hybrid-Raw | **20.41%** | **49.48%** | 8.83% | 1.25% | 20.02% |
+| Hybrid-Rank | 20.10% | 49.53% | 8.93% | 1.25% | 20.19% |
+
+세부적으로 Hybrid-Raw의 VLM/mapping 실패는 다음과 같다.
+
+- VLM label mismatch: 561 GT, 13.50%
+- VLM unknown: 265 GT, 6.38%
+- LVIS mapping failure: 6 GT, 0.14%
+
+해석:
+
+1. 가장 큰 병목은 여전히 raw proposal 단계다.
+2. Hybrid는 `no raw mask / no point`를 약 3.4%p 줄인다.
+3. Postprocess가 직접 제거하는 비율은 약 1.2%로 작다.
+4. Hybrid가 더 많은 usable mask를 VLM 단계로 넘기기 때문에, 절대 VLM/mapping 실패 수도 함께 증가한다.
+5. 따라서 Hybrid의 높은 VLM 실패율을 “VLM이 Hybrid mask에 더 약하다”고 곧바로 해석해서는 안 된다. 더 많은 어려운 GT가 해당 단계까지 도달한 exposure 효과가 포함되어 있다.
+
+![Phase 20 earliest failure taxonomy](<SAM evaluation/phase20_provenance_failure_analysis/run_389img_core4_v2/phase20_failure_taxonomy_iou50.png>)
+
+### 6. 크기별 결과: small-object contribution
+
+Hybrid-Raw의 IoU 0.50 결과:
+
+| Size | GT | Point coverage | Raw-mask oracle | Postprocess oracle | Final hit |
+|---|---:|---:|---:|---:|---:|
+| Small | 2,421 | 19.50% | 16.81% | 15.99% | 4.30% |
+| Medium | 1,235 | 80.24% | 69.31% | 67.21% | 37.49% |
+| Large | 499 | 100.00% | 93.99% | 92.79% | 56.31% |
+
+small GT에서 Uniform과 비교하면:
+
+- Uniform raw-mask oracle: 11.52%
+- Hybrid-Raw raw-mask oracle: 16.81% (**+5.29%p**)
+- Uniform final hit: 3.26%
+- Hybrid-Raw final hit: 4.30% (**+1.04%p**)
+
+이는 Phase 19에서 APs와 ARs가 반복적으로 양의 방향을 보인 이유를 직접 설명한다.
+WGSM의 가장 분명한 작동 지점은 small-object proposal coverage다.
+
+동시에 raw-mask oracle 16.81%가 final hit 4.30%로 감소한다.
+따라서 small-object 개선의 다음 병목은 point allocation만이 아니라
+mask 품질·labeling·category mapping을 포함한 downstream 보존율이다.
+
+### 7. Paired GT win/loss 분석
+
+Hybrid-Raw를 기준으로 같은 GT annotation의 최종 hit를 pairwise 비교했다.
+
+| 비교 대상 | Raw only | Comparator only | Shared hit | Shared miss | Raw 순이득 |
+|---|---:|---:|---:|---:|---:|
+| DenseGrid | 157 | 136 | 691 | 3,171 | +21 |
+| Uniform | 160 | 125 | 688 | 3,182 | +35 |
+| Hybrid-Rank | 17 | 4 | 831 | 3,303 | +13 |
+
+Raw와 Rank는 831개 GT hit를 공유한다.
+서로 결과가 다른 GT는 21개뿐이지만, 그중 Raw가 17개를 맞히고 Rank는 4개를 맞혔다.
+이는 rank-percentile이 완전히 다른 detector를 만드는 것이 아니라,
+소수의 allocation 선택을 바꾸며 현재 표본에서는 그 교환이 Raw에 불리하지 않다는 뜻이다.
+
+Raw-only 17건의 최종 proposal provenance:
+
+- H1: 8
+- H3: 5
+- uniform: 4
+
+Rank-only 4건:
+
+- H3: 2
+- H2: 1
+- H1: 1
+
+현재 결과에서 rank-percentile을 기본값으로 선택할 실증적 근거는 약하다.
+Raw가 단순하고, final hit 및 Phase 18 관측 성능에서도 일관되게 약간 높다.
+다만 Phase 19 bootstrap에서 Raw–Rank AP 차이는 통계적으로 확정되지 않았으므로,
+“Rank가 유의하게 나쁘다”가 아니라 **Raw를 더 보수적인 대표 설정으로 선택한다**고 표현해야 한다.
+
+![Phase 20 paired GT wins and losses](<SAM evaluation/phase20_provenance_failure_analysis/run_389img_core4_v2/phase20_paired_wins_losses_iou50.png>)
+
+### 8. Dense-small 이미지의 medium-object 약점
+
+small GT가 20개 이상인 27개 이미지에서 medium GT 279개를 별도로 분석했다.
+
+| Variant | Point coverage | Raw-mask oracle | Postprocess oracle | Final hit |
+|---|---:|---:|---:|---:|
+| DenseGrid | **78.14%** | **70.97%** | **68.46%** | 35.13% |
+| Uniform | 76.70% | 67.74% | 66.67% | **36.56%** |
+| Hybrid-Raw | 76.70% | 68.10% | 64.87% | 34.77% |
+| Hybrid-Rank | 76.70% | 67.38% | 64.52% | 34.05% |
+
+이 결과는 dense-medium 약점을 단순히 “Hybrid가 medium 물체에 point를 찍지 않는다”로 설명할 수 없음을 보여준다.
+
+- Hybrid-Raw와 Uniform의 point coverage는 동일하다.
+- raw-mask 단계에서는 Hybrid-Raw가 Uniform보다 +0.36%p 높다.
+- postprocess 후에는 Hybrid-Raw가 Uniform보다 -1.80%p 낮아진다.
+- final hit 격차도 -1.79%p로 거의 그대로 유지된다.
+
+즉 Raw-vs-Uniform의 dense-medium 역전은 주로 **postprocess 구간에서 발생**한다.
+VLM 단계가 그 격차를 크게 추가 확대하지는 않는다.
+
+반면 DenseGrid는 postprocess oracle이 Uniform보다 +1.79%p 높지만,
+final hit에서는 Uniform보다 -1.43%p 낮다.
+DenseGrid-vs-Uniform 역전에는 VLM label/mapping 또는 score/ranking 효율 차이가 개입한다.
+
+따라서 dense-medium 문제에는 최소 두 가지 서로 다른 현상이 있다.
+
+1. Hybrid-Raw: postprocess 생존율 문제
+2. DenseGrid: downstream label/mapping/ranking 효율 문제
+
+이 둘을 하나의 “medium recall 문제”로 묶어 동일한 수정으로 해결해서는 안 된다.
+
+### 9. IoU 0.75에서의 변화
+
+IoU 0.75에서는 usable raw mask를 만들지 못하는 비율이 더 커진다.
+
+Hybrid-Raw 기준:
+
+- no usable raw mask / no point: 51.34%
+- no usable raw mask / point present: 15.62%
+- postprocess: 0.70%
+- VLM/mapping: 14.58%
+- success: 17.76%
+
+IoU 기준이 높아지면서 `point present but no usable raw mask`가 8.83%에서 15.62%로 증가했다.
+이는 point가 물체에 도달하는 것과 정밀한 mask geometry를 얻는 것이 별개의 문제임을 보여준다.
+
+### 10. Phase 20 최종 결론
+
+1. **WGSM의 실질적인 기여가 raw-mask proposal 단계에서 확인됐다.**
+   특히 small GT에 대한 point coverage와 usable mask oracle을 크게 높인다.
+2. **전체 AP 우위는 Phase 19에서 아직 통계적으로 확정되지 않았다.**
+   Phase 20은 효과의 존재 위치를 설명하지만 significance를 대신하지 않는다.
+3. **가장 큰 실패 원인은 여전히 usable raw mask 부재다.**
+   전체 GT의 약 58%가 이 단계에서 실패한다.
+4. **Postprocess의 전체 손실은 작지만 dense-medium subset에서는 중요하다.**
+   전체 평균만 보고 postprocess를 무시하면 특정 장면의 구조적 약점을 놓친다.
+5. **VLM/mapping은 두 번째로 큰 병목이다.**
+   usable postprocess mask의 약 절반만 최종 class-aware hit로 이어진다.
+6. **대표 variant는 당분간 Hybrid-M32-raw-u0.75가 가장 타당하다.**
+   Rank보다 단순하며 관측 결과가 일관되게 약간 높지만, 유의한 우위라고 과장하지 않는다.
+
+### 11. 다음 단계에 주는 설계 지침
+
+Phase 20 결과로 후속 실험의 우선순위를 다음처럼 좁힐 수 있다.
+
+1. **Top-N category mapping curve**
+   - 기존 top-N=1/3 사이에서 top-N=2/4를 평가해 VLM/LVIS mapping 손실을 비용 대비 얼마나 회복하는지 확인한다.
+2. **Wavelet necessity ablation**
+   - wavelet 고유 신호인지, multi-scale gradient에서도 같은 효과가 나는지 검증한다.
+   - Sobel/Canny/Laplacian도 Gaussian pyramid를 사용해 동일한 cross-scale association 조건을 맞춘다.
+3. **Small-object targeted improvement**
+   - 전체 budget 증대보다 small GT의 `no usable raw mask`를 줄이는 방향으로 설계한다.
+4. **Dense-medium postprocess audit**
+   - dense 27장에 대해 quality/duplicate 제거 전후를 provenance와 함께 확인한다.
+   - 전역 postprocess threshold 변경 전에 subset-specific 원인을 먼저 확정한다.
+
+### 12. 결과물과 재현 경로
+
+Evaluator:
+
+```text
+WGSM/evaluate_phase20_provenance_failures.py
+```
+
+Visualizer:
+
+```text
+WGSM/visualize_phase20_provenance_failures.py
+```
+
+최종 v2 결과:
+
+```text
+SAM evaluation/phase20_provenance_failure_analysis/run_389img_core4_v2/
+├── phase20_case_results.jsonl
+├── phase20_gt_failure_details.csv
+├── phase20_failure_summary.csv
+├── phase20_oracle_stage_summary.csv
+├── phase20_paired_gt_outcomes.csv
+├── phase20_paired_gt_outcome_summary.csv
+├── phase20_dense_medium_failure_summary.csv
+├── phase20_diagnostics.json
+├── phase20_failure_taxonomy_iou50.png
+├── phase20_stage_oracles_iou50.png
+└── phase20_paired_wins_losses_iou50.png
+```
+
+초기 v1 결과는 paired final-hit 비교를 제외하고 최종 taxonomy 근거로 사용하지 않는다.
+논문, 발표, README 및 블로그에는 반드시 `run_389img_core4_v2` 결과를 사용한다.
