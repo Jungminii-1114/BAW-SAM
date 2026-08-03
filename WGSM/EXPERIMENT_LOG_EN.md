@@ -1258,3 +1258,230 @@ WGSM/prepare_phase21_topn_prefix.py
 WGSM/analyze_phase21_topn_curve.py
 SAM evaluation/phase21_category_topn_curve/
 ```
+
+---
+
+## Phase 21B — GT-Level Category-Rank Attribution
+
+### Question and Integrity Contract
+
+Phase 21B determines whether Phase 21's Category Top-N=2–4 gains correspond to
+newly recovered GT instances and whether remaining failures occur before or after
+category mapping. **Proposal Top-all remains fixed.** `hit@N` is a GT-level causal
+recall diagnostic (`first_recovery_rank ≤ N`), not official LVIS AP; it excludes
+false positives and global score ordering.
+
+The analysis used frozen Phase 14 masks/query provenance, Phase 17 Qwen labels,
+Phase 21 ordered Top-4 mappings, and 4,155 GT annotations over 389 images. All 33,240
+expected rows were produced. Query/mask/point/score ordering, Qwen mask indices,
+postprocess partitions, and Top-4 image/bbox/order contracts all passed.
+
+### Overall Recovery
+
+At IoU 0.50:
+
+| Variant | Mask reachable | Hit@1 | Hit@4 | Added GT at ranks 2–4 |
+|---|---:|---:|---:|---:|
+| DenseGrid | 37.86% | 19.90% | 23.10% | 133 |
+| Uniform | 37.26% | 19.57% | 22.77% | 133 |
+| **Hybrid-Raw** | **40.43%** | **20.41%** | **23.51%** | 129 |
+| Hybrid-Rank | 40.29% | 20.10% | 23.32% | 134 |
+
+Hybrid-Raw first recovered 848, 62, 36, and 31 GT instances at ranks 1–4.
+Its N=1→4 change is therefore a real +3.10 pp cumulative recovery. At IoU 0.75,
+the same variant increases from 17.76% to 20.26% (+104 GT), showing that the effect
+does not depend only on a lenient IoU threshold.
+
+![Phase 21B cumulative recovery](<SAM evaluation/phase21_category_topn_curve/rank_attribution_389img_v1/phase21b_cumulative_recovery_iou50.png>)
+
+### Key Finding: Two Small-Object Bottlenecks
+
+For Hybrid-Raw at IoU 0.50:
+
+| Size | GT | Mask reachable | Hit@1 | Hit@4 | Top-4 miss among reachable |
+|---|---:|---:|---:|---:|---:|
+| Small | 2,421 | 387 (15.99%) | 4.30% | 5.37% | **257/387 (66.4%)** |
+| Medium | 1,235 | 830 (67.21%) | 37.49% | 42.83% | 301/830 (36.3%) |
+| Large | 499 | 463 (92.79%) | 56.31% | 63.73% | 145/463 (31.3%) |
+
+The primary absolute small-object bottleneck is proposal/mask generation: 84.0% of
+small GT has no valid postprocessed mask. Yet 66.4% of the reachable small GT also
+misses the correct category within Top-4. Proposal recall and mapping quality must
+therefore be treated as separate optimization targets.
+
+![Phase 21B bottleneck decomposition](<SAM evaluation/phase21_category_topn_curve/rank_attribution_389img_v1/phase21b_bottleneck_decomposition_iou50.png>)
+
+### Size, Provenance, and Paired Effects
+
+The 129 additional Hybrid-Raw GT instances comprise 26 small, 66 medium, and 37
+large instances, matching Phase 21's stronger APm/APl gains. Their representative
+query provenance is 90 uniform, 13 H1, 1 H2, 24 H3, and 1 backfill. Later-rank
+recovery therefore occurs in both uniform and weighted proposals.
+
+At N=4, Hybrid-Raw retains paired net GT-hit advantages of +17 over DenseGrid,
++31 over Uniform, and +8 over Hybrid-Rank at IoU 0.50. These values must not replace
+official AP: medium Hit@4 is highest for DenseGrid, while overall official AP remains
+highest for Hybrid-Raw, because AP also penalizes false positives and uses score order.
+
+![Phase 21B recovery by size](<SAM evaluation/phase21_category_topn_curve/rank_attribution_389img_v1/phase21b_rank_by_size_iou50.png>)
+
+![Phase 21B recovery provenance](<SAM evaluation/phase21_category_topn_curve/rank_attribution_389img_v1/phase21b_rank_by_source_stage_iou50.png>)
+
+### Decision
+
+1. Phase 21's Top-N gain is confirmed as real GT recovery at ranks 2–4.
+2. Top-4 mapping remains unsaturated, but N>4 should not be run blindly because
+   LVIS maxDets=300 can introduce truncation confounds.
+3. Phase 21C will split Top-4 misses into VLM-label mismatch, CLIP-retrieval miss,
+   and unknown-label failures without new inference.
+4. Phase 22 remains the next core experiment: a candidate-count-controlled,
+   multi-scale wavelet-necessity ablation. The 84% small mask-unreachable rate
+   directly motivates proposal-side improvement.
+
+Artifacts:
+
+```text
+WGSM/evaluate_phase21b_category_rank_attribution.py
+WGSM/visualize_phase21b_category_rank_attribution.py
+SAM evaluation/phase21_category_topn_curve/rank_attribution_389img_v1/
+```
+
+---
+
+## Phase 21C — Top-4 Mapper-Miss Causal Audit
+
+Phase 21C split each Phase 21B Top-4 miss into mapper retrieval/fusion failure,
+wrong LVIS label, non-LVIS/unevaluable label, VLM unknown, or missing label. It used
+frozen results only. All 4,512 expected GT-level miss keys and 5,400 good-mask label
+rows were recovered; all alignment, postprocess, Top-4 order, and cause-exclusivity
+checks passed.
+
+### Main Result
+
+At IoU 0.50, Hybrid-Raw's 703 misses consist of:
+
+| Cause | Count | Share of misses |
+|---|---:|---:|
+| Mapper retrieval/fusion | **2** | **0.28%** |
+| Wrong LVIS category | 344 | 48.93% |
+| Non-LVIS/unevaluable | 92 | 13.09% |
+| VLM unknown | 265 | 37.70% |
+| Missing | 0 | 0% |
+
+The same result holds across variants and at IoU 0.75: mapper failures remain below
+0.7%, while more than 99% of Top-4 misses originate from VLM semantics. Increasing
+N or tuning CLIP fusion is therefore not the primary lever.
+
+![Phase 21C cause decomposition](<SAM evaluation/phase21_category_topn_curve/mapper_miss_audit_389img_v1/phase21c_cause_decomposition_iou50.png>)
+
+### Size-Dependent Failure Modes
+
+For Hybrid-Raw at IoU 0.50, 66.1% of small misses are VLM `unknown`, whereas wrong
+LVIS categories dominate medium (57.5%) and large (71.0%) misses. Small objects need
+better proposal coverage first and targeted abstention handling second. Medium/large
+objects primarily need semantic-granularity improvements.
+
+The mapper-fix oracle adds only 2/4,155 GT (0.048 pp), while VLM/semantic headroom is
+701 GT (16.87 pp). Small mask-unreachable headroom remains dominant at 2,034/2,421
+GT (84.01%). These are recall oracles, not AP estimates.
+
+![Phase 21C causal headroom](<SAM evaluation/phase21_category_topn_curve/mapper_miss_audit_389img_v1/phase21c_headroom_oracle_iou50.png>)
+
+### Decision
+
+1. N>4 is removed from the core experiment path; N=4 remains the maximum observed
+   expanded-budget configuration.
+2. Exact normalized LVIS-category injection can fix two anomalous mapper cases but
+   is a safety rule, not a major experiment.
+3. Phase 22 multi-scale wavelet-necessity ablation is the next core experiment.
+4. VLM work follows Phase 22 and separates unknown-targeted re-prompting for
+   small/weighted proposals from semantic-granularity prompting for medium/large ones.
+5. Full expensive CoT re-labeling is not justified.
+
+![Phase 21C top confusions](<SAM evaluation/phase21_category_topn_curve/mapper_miss_audit_389img_v1/phase21c_top_confusions_iou50.png>)
+
+Artifacts:
+
+```text
+WGSM/evaluate_phase21c_mapper_misses.py
+WGSM/visualize_phase21c_mapper_misses.py
+WGSM/run_phase21c_mapper_miss_audit.sh
+SAM evaluation/phase21_category_topn_curve/mapper_miss_audit_389img_v1/
+```
+
+---
+
+## Phase 22A — Five-Image Wavelet-Necessity Contract and SAM Smoke
+
+Phase 22 asks whether WGSM's proposal gain is specific to the SWT-Haar response or
+generalizes to a generic multi-scale response front-end. The controlled operators
+are SWT-Haar-L3, Gaussian-Sobel-L3, and Gaussian-LoG-L3. Sobel and LoG use the
+pre-registered Gaussian scales `sigma={1,2,4}`; normalization and every downstream
+stage are frozen. The representative budget policy is Hybrid-M32-raw-u0.75 with
+128 prompts.
+
+All 15 operator-image cases passed, each preserving the 128-point to 128-mask
+contract. The new SWT adapter was also compared against the Phase 14 run: points,
+masks, and scores were bitwise identical on all five images, excluding an adapter
+regression.
+
+| Operator | Mean regions | H1 candidates | H2 candidates | H3 candidates | Front-end time |
+|---|---:|---:|---:|---:|---:|
+| SWT-Haar-L3 | 796.8 | 554.0 | 6,666.8 | 3,579.2 | 1.026 s |
+| Gaussian-Sobel-L3 | **510.6** | **280.8** | **5,158.4** | **3,104.4** | **0.564 s** |
+| Gaussian-LoG-L3 | 803.2 | 522.0 | **7,670.8** | 3,910.8 | 1.088 s |
+
+Although per-level foreground ratios are fixed near 10% by quantile thresholding,
+connectivity differs strongly. Sobel produces fewer, smoother regions; LoG produces
+fragmented double-edge/high-frequency responses; SWT is much closer to LoG than to
+Sobel in candidate density.
+
+![Phase 22A response montage](<SAM evaluation/phase22_wavelet_necessity/response_smoke_5img_v1/000000000139_phase22_response_montage.png>)
+
+The component cap already acts as a mediator. Cap activation counts across five
+images at levels 1/2/3 are 4/3/3 for SWT, 3/2/0 for Sobel, and 4/4/3 for LoG.
+Therefore frozen-config results cannot alone establish wavelet specificity: they
+also include density, cap, and survivor-ranking effects. The study will report both
+drop-in frozen-config and SWT-referenced count-matched comparisons.
+
+No performance conclusion is drawn from five images. Duplicate-mask averages are
+dominated by the bear close-up, and first-image SAM timings include process/GPU
+warm-up. The next gate is a 50-image front-end density/runtime diagnostic without
+new SAM inference, followed by the 400-image frozen-config run only if the diagnostic
+is stable.
+
+![Phase 22A dense-texture example](<SAM evaluation/phase22_wavelet_necessity/response_smoke_5img_v1/000000000632_phase22_response_montage.png>)
+
+---
+
+## Phase 22B — 50-Image Front-End Density and Runtime Diagnostic
+
+Phase 22B tested whether the five-image density differences were stable before
+running new SAM inference. All 150 image-operator cases succeeded. Per-level
+foreground ratios remain fixed near 10%, so the observed differences originate from
+connectivity, component filtering, association, and candidate generation rather than
+different selected-pixel mass.
+
+| Operator | Regions | Multilevel | H1 | H2 | H3 | Front-end |
+|---|---:|---:|---:|---:|---:|---:|
+| SWT-Haar-L3 | 690.56 | 148.42 | 398.72 | 4,973.08 | 3,031.20 | 0.707 s |
+| Gaussian-Sobel-L3 | **379.64** | **100.98** | **183.10** | **3,451.32** | **2,299.38** | **0.362 s** |
+| Gaussian-LoG-L3 | 698.46 | **187.78** | 401.98 | **6,021.56** | **3,534.76** | 0.756 s |
+
+Sobel produced fewer regions than SWT on all 50 images and ran at 51.2% of SWT's
+front-end time. LoG had nearly the same final region count as SWT but substantially
+more multilevel regions and H2/H3 candidates.
+
+![Phase 22B candidate flow](<SAM evaluation/phase22_wavelet_necessity/frontend_diagnostic_50img_v1/phase22_frontend_candidate_flow.png>)
+
+Component-cap activation at levels 1/2/3 was 66/36/24% for SWT, 28/6/0% for
+Sobel, and 70/66/14% for LoG. LoG level 2 alone removed 292.26 components per image
+on average, 2.68 times SWT level 2. The cap is therefore a major mediator, not a
+minor implementation detail.
+
+![Phase 22B component cap](<SAM evaluation/phase22_wavelet_necessity/frontend_diagnostic_50img_v1/phase22_component_cap_profile.png>)
+
+The 400-image frozen-config run is approved because the implementation is stable and
+the operator-specific patterns replicated. Its interpretation is explicitly limited
+to drop-in behavior. A subsequent SWT-referenced count-matched calibration is required
+to isolate response semantics from density/cap effects.

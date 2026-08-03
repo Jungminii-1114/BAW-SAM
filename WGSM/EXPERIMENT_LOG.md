@@ -8607,3 +8607,521 @@ SAM evaluation/phase21_category_topn_curve/
 ├── phase21_topn_marginal_gain.png
 └── run.log
 ```
+
+---
+
+## Phase 21B — Category-Rank Attribution: Top-N 증가가 무엇을 회복했는가
+
+### 1. 목적과 해석 범위
+
+Phase 21에서는 **Proposal Top-all을 고정**하고 Category Top-N을 1에서 4로 늘렸을 때
+official LVIS AP/AR가 계속 증가했다. Phase 21B는 새 inference 없이 다음을 GT 단위로
+분해한다.
+
+> 정답 category가 rank 2, 3, 4에서 실제 새 GT를 회복했는가?
+> 남은 실패는 mask가 없어서인가, mask는 있지만 category mapping이 틀려서인가?
+
+- `Proposal Top-all`: postprocess 후 살아남은 mask를 전부 사용하며 Phase 21B에서도 고정.
+- `Category Top-N`: 같은 mask에 부여하는 ordered LVIS category 가설 수.
+- `hit@N`: `first_recovery_rank ≤ N`인 GT 비율.
+- `hit@N`은 false positive와 전체 score ordering을 제외한 causal recall attribution이며
+  official LVIS AP가 아니다.
+
+### 2. 동결 입력과 판정 규칙
+
+- Phase 14 SAM masks/scores/points/query provenance 및 Postprocessor kept indices
+- Phase 17 Qwen red-box labels
+- Phase 21 ordered Top-4 CLIP→LVIS mappings
+- LVIS subset 389장, GT 4,155개
+- IoU 0.50/0.75
+
+각 GT에 대해 (1) 유효 mask가 없으면 `mask_unreachable`, (2) mask는 있지만 Top-4 어느
+후보에도 정답 category가 없으면 `mapping_miss_top4`, (3) 정답이 있으면 가장 작은 rank를
+`first_recovery_rank`로 기록했다. 같은 최소 rank에 여러 mask가 있으면 fused detection
+score가 가장 높은 mask를 대표로 선택하고 query provenance를 보존했다.
+
+### 3. 무결성
+
+| 항목 | 결과 |
+|---|---|
+| 분석 이미지 / GT | 389 / 4,155 |
+| 기대/실제 detail rows | 33,240 / 33,240 |
+| query↔mask↔point↔score 순서 | PASS |
+| Qwen `original_mask_index` | PASS |
+| Postprocess partition count | PASS |
+| Top-4 image ID/bbox/order 및 전량 소비 | PASS |
+
+### 4. 전체 누적 회복
+
+#### IoU 0.50
+
+| Variant | Mask reachable | Hit@1 | Hit@4 | Rank 2–4 추가 회복 | Top-4 mapping miss |
+|---|---:|---:|---:|---:|---:|
+| DenseGrid | 37.86% | 19.90% | 23.10% | +133 GT | 14.75%p |
+| Uniform | 37.26% | 19.57% | 22.77% | +133 GT | 14.49%p |
+| **Hybrid-Raw** | **40.43%** | **20.41%** | **23.51%** | +129 GT | 16.92%p |
+| Hybrid-Rank | 40.29% | 20.10% | 23.32% | +134 GT | 16.97%p |
+
+Hybrid-Raw는 rank 1/2/3/4에서 각각 848/62/36/31개 GT를 최초 회복했다. N=1→4에서
+20.41%→23.51%(+3.10%p), 총 129개 GT가 실제로 추가 회복됐다. Phase 21 AP 증가는
+단순 prediction 복제만의 결과가 아니라 후순위 정답 category가 실제 hit를 만든 결과다.
+
+#### IoU 0.75
+
+| Variant | Mask reachable | Hit@1 | Hit@4 | Rank 2–4 추가 회복 | Top-4 mapping miss |
+|---|---:|---:|---:|---:|---:|
+| DenseGrid | 30.76% | 17.02% | 19.64% | +109 GT | 11.12%p |
+| Uniform | 29.89% | 17.14% | 19.66% | +105 GT | 10.23%p |
+| **Hybrid-Raw** | **32.35%** | **17.76%** | **20.26%** | +104 GT | 12.08%p |
+| Hybrid-Rank | 32.13% | 17.55% | 20.10% | +106 GT | 12.03%p |
+
+IoU 0.75에서도 같은 방향이 유지되므로 rank 2–4 회복은 느슨한 IoU 판정만의 현상이 아니다.
+
+![Phase 21B cumulative recovery](<SAM evaluation/phase21_category_topn_curve/rank_attribution_389img_v1/phase21b_cumulative_recovery_iou50.png>)
+
+### 5. 핵심 발견: small object의 이중 병목
+
+Hybrid-Raw, IoU 0.50:
+
+| Size | GT | Mask reachable | Hit@1 | Hit@4 | Rank 2–4 추가 | Top-4 miss / reachable |
+|---|---:|---:|---:|---:|---:|---:|
+| Small | 2,421 | 387 (15.99%) | 104 (4.30%) | 130 (5.37%) | +26 | **257/387 (66.4%)** |
+| Medium | 1,235 | 830 (67.21%) | 463 (37.49%) | 529 (42.83%) | +66 | 301/830 (36.3%) |
+| Large | 499 | 463 (92.79%) | 281 (56.31%) | 318 (63.73%) | +37 | 145/463 (31.3%) |
+
+**Small-object 문제는 한 단계가 아니라 두 단계 병목이다.**
+
+1. 전체 small GT의 84.0%는 usable postprocess mask가 없어 mapping 이전에 실패한다.
+   절대적인 1순위 병목은 point placement/mask proposal이다.
+2. 그러나 mask가 존재하는 small GT 387개 중 257개(66.4%)는 Top-4 mapping에서도
+   실패한다. Proposal 개선만으로 small 성능 문제가 모두 해결되지는 않는다.
+
+따라서 이후 small-object 개선은 proposal recall과 category mapping quality를 분리해
+보고해야 한다.
+
+![Phase 21B bottleneck decomposition](<SAM evaluation/phase21_category_topn_curve/rank_attribution_389img_v1/phase21b_bottleneck_decomposition_iou50.png>)
+
+### 6. 추가 회복의 크기 및 provenance
+
+Hybrid-Raw의 rank 2–4 추가 회복 129개는 small 26, medium 66, large 37개다.
+Medium/large에서 category 후보 확장 효율이 더 크며 Phase 21의 APm/APl 증가가 APs보다
+컸던 결과와 일치한다.
+
+대표 query provenance는 uniform 90, H1 13, H2 1, H3 24, backfill 1개다. 후순위
+category 회복은 uniform뿐 아니라 H1/H3 weighted proposal에서도 직접 발생했다. 다만
+u0.75 prompt 구성 자체가 uniform 중심이므로 이를 stage 고유 정확도로 해석하면 안 된다.
+
+![Phase 21B recovery by size](<SAM evaluation/phase21_category_topn_curve/rank_attribution_389img_v1/phase21b_rank_by_size_iou50.png>)
+
+![Phase 21B recovery provenance](<SAM evaluation/phase21_category_topn_curve/rank_attribution_389img_v1/phase21b_rank_by_source_stage_iou50.png>)
+
+### 7. Paired 비교와 official AP의 차이
+
+IoU 0.50 paired net hit(`Raw-only − comparator-only`):
+
+| Comparator | N=1 | N=4 |
+|---|---:|---:|
+| DenseGrid | +21 | +17 |
+| Uniform | +35 | +31 |
+| Hybrid-Rank | +13 | +8 |
+
+Raw는 N=4에서도 paired GT hit 우위를 유지하지만 category budget이 커지면 Rank와의 차이가
+일부 줄어든다. 한편 medium Hit@4에서는 DenseGrid 43.89%, Uniform 43.32%, Raw 42.83%,
+Rank 42.27%인데 official 전체 AP는 Raw가 1위다. Cumulative GT hit는 false positive와
+score ordering을 보지 않으므로 AP와 순위가 달라도 모순이 아니다. Phase 21B를 AP 대체
+지표로 사용하지 않는다.
+
+### 8. 결론과 다음 단계
+
+1. Phase 21 Top-N 효과는 실제 rank 2–4 GT 회복으로 확인됐다.
+2. N=4에서도 mapping miss가 크지만 N>4는 LVIS maxDets=300 confound 때문에 바로 실행하지 않는다.
+3. 먼저 Top-4 miss를 `VLM label mismatch / CLIP retrieval miss / unknown`으로 나누는
+   **Phase 21C mapper-miss audit**를 inference 없이 수행한다.
+4. Core contribution 검증은 예정대로 **Phase 22 multi-scale wavelet-necessity ablation**으로
+   진행한다. Small GT의 84% mask-unreachable가 proposal-side 개선 필요성을 직접 뒷받침한다.
+5. Phase 22 이후 small-object targeted improvement에서는 mask recall과 category mapping을
+   별도 headline으로 보고한다.
+
+### 9. 결과물
+
+```text
+WGSM/evaluate_phase21b_category_rank_attribution.py
+WGSM/visualize_phase21b_category_rank_attribution.py
+
+SAM evaluation/phase21_category_topn_curve/rank_attribution_389img_v1/
+├── phase21b_gt_rank_details.csv
+├── phase21b_rank_summary.csv
+├── phase21b_cumulative_recovery.csv
+├── phase21b_rank_by_size.csv
+├── phase21b_rank_by_source_stage.csv
+├── phase21b_paired_summary.csv
+├── phase21b_rank_attribution.json
+├── phase21b_cumulative_recovery_iou{50,75}.png
+├── phase21b_bottleneck_decomposition_iou{50,75}.png
+├── phase21b_rank_by_size_iou{50,75}.png
+└── phase21b_rank_by_source_stage_iou{50,75}.png
+```
+
+---
+
+## Phase 21C — Top-4 Mapper-Miss Causal Audit
+
+### 1. 목적
+
+Phase 21B에서 Hybrid-Raw, IoU 0.50의 mask-reachable GT 1,680개 중 703개는
+Top-4 category mapping에 실패했다. Phase 21C는 이 실패가 실제 CLIP→LVIS mapper
+때문인지, 입력 VLM label 자체가 틀렸기 때문인지 inference 없이 분해했다.
+
+상호 배타적 원인:
+
+- `mapper_retrieval_or_fusion_miss`: VLM 의미는 GT와 일치하지만 Top-4에 정답이 없음
+- `vlm_wrong_lvis_category`: 유효한 LVIS label이지만 GT category와 다름
+- `vlm_non_lvis_or_unevaluable`: background/part/generic/invalid label
+- `vlm_unknown`: VLM이 unknown 반환
+- `vlm_missing`: label 누락
+
+### 2. 무결성과 normalization contract
+
+| 항목 | 결과 |
+|---|---:|
+| 이미지 / GT | 389 / 4,155 |
+| Mapping-miss GT rows | **4,512** |
+| Good-mask label rows | 5,400 |
+| Phase 21B miss key-set | PASS |
+| Query/mask/point/score 및 Qwen index | PASS |
+| Postprocess partition 및 Top-4 order/bbox | PASS |
+| GT-level cause 상호 배타성 | PASS |
+| IoU 0.75 good mask ⊆ IoU 0.50 | PASS |
+
+Audit normalizer는 LVIS exact name/synonym을 background/part/generic 규칙보다 먼저
+적용했다. 1,203 categories와 1,827 name/synonym keys에서 collision은 0건이었다.
+Legacy normalizer와 다른 837행 중 실제 category/evaluability가 달랐던 것은 2행뿐이고,
+835행은 `alias_mapped`/`synonym_mapped` 같은 status 명칭 차이였다. 두 category 차이도 동일
+proposal이 IoU 0.50/0.75에 중복 집계된 것으로, 실질적으로 한 사례(`box`)였다.
+
+### 3. 전체 원인 분해
+
+#### IoU 0.50
+
+| Variant | Top-4 miss | Mapper | Wrong LVIS | Non-LVIS | Unknown | Missing |
+|---|---:|---:|---:|---:|---:|---:|
+| DenseGrid | 613 | 3 (0.49%) | 314 (51.22%) | 96 (15.66%) | 200 (32.63%) | 0 |
+| Uniform | 602 | 2 (0.33%) | 312 (51.83%) | 85 (14.12%) | 203 (33.72%) | 0 |
+| **Hybrid-Raw** | **703** | **2 (0.28%)** | **344 (48.93%)** | **92 (13.09%)** | **265 (37.70%)** | **0** |
+| Hybrid-Rank | 705 | 2 (0.28%) | 351 (49.79%) | 93 (13.19%) | 259 (36.74%) | 0 |
+
+#### IoU 0.75
+
+Hybrid-Raw의 502 misses는 mapper 2(0.40%), wrong LVIS 237(47.21%), non-LVIS
+81(16.14%), unknown 182(36.25%)로 분해됐다. 다른 세 variant도 mapper 0.47–0.65%,
+VLM-side 99% 이상으로 같은 패턴을 보였다.
+
+**가장 중요한 결론은 Top-4 mapper가 핵심 병목이 아니라는 점이다.** Hybrid-Raw에서
+VLM label 의미가 이미 정답인데 mapper가 실패한 경우는 703개 중 단 2개다. 따라서 N>4나
+CLIP fusion 튜닝은 현재 성능 개선의 주된 레버가 아니다.
+
+![Phase 21C cause decomposition](<SAM evaluation/phase21_category_topn_curve/mapper_miss_audit_389img_v1/phase21c_cause_decomposition_iou50.png>)
+
+### 4. 크기별로 서로 다른 VLM 실패
+
+Hybrid-Raw, IoU 0.50:
+
+| Size | Miss | Mapper | Wrong LVIS | Non-LVIS | Unknown |
+|---|---:|---:|---:|---:|---:|
+| Small | 257 | 0 | 68 (26.5%) | 19 (7.4%) | **170 (66.1%)** |
+| Medium | 301 | 0 | **173 (57.5%)** | 47 (15.6%) | 81 (26.9%) |
+| Large | 145 | 2 (1.4%) | **103 (71.0%)** | 26 (17.9%) | 14 (9.7%) |
+
+- Small은 VLM이 틀린 category를 적극적으로 고르는 것보다 아예 `unknown`으로 abstain하는
+  문제가 가장 크다.
+- Medium/large는 mask를 인식하되 더 일반적이거나 인접한 category로 잘못 이름 붙이는
+  semantic granularity 문제가 지배한다.
+- Mapper miss 두 건은 모두 large `person` GT에 `woman` label이 나왔지만 Top-4가
+  `honey/doll/nut/grill`로 구성된 특이 사례였다. Normalized exact-category injection으로
+  고칠 수 있지만 전체 GT headroom은 2/4,155=0.048%p뿐이다.
+
+![Phase 21C causes by size](<SAM evaluation/phase21_category_topn_curve/mapper_miss_audit_389img_v1/phase21c_cause_by_size_iou50.png>)
+
+### 5. Causal headroom
+
+Hybrid-Raw, IoU 0.50:
+
+| Size | Current Hit@4 | Mapper-fix headroom | VLM/semantic headroom | Mask unreachable |
+|---|---:|---:|---:|---:|
+| All | 977 (23.51%) | **2 (0.05%p)** | 701 (16.87%p) | 2,475 (59.57%) |
+| Small | 130 (5.37%) | 0 | 257 (10.62%p) | **2,034 (84.01%)** |
+| Medium | 529 (42.83%) | 0 | 301 (24.37%p) | 405 (32.79%) |
+| Large | 318 (63.73%) | 2 (0.40%p) | **143 (28.66%p)** | 36 (7.21%) |
+
+이 수치는 GT-recall oracle이며 AP 예상 증가량이 아니다. 하지만 개발 우선순위는 명확하다.
+
+- Small: proposal/mask가 절대적인 1순위 병목
+- Medium/large: VLM semantic classification이 주요 후속 병목
+- Mapper: 안전 규칙 수준의 수정 외에는 우선순위가 매우 낮음
+
+![Phase 21C causal headroom](<SAM evaluation/phase21_category_topn_curve/mapper_miss_audit_389img_v1/phase21c_headroom_oracle_iou50.png>)
+
+### 6. Source/stage 조건부 패턴
+
+Hybrid-Raw의 mapping-miss 내부에서 unknown 비율은 uniform 29.0%, H3 48.2%, H1 59.2%였다.
+반대로 wrong-LVIS 비율은 uniform 54.8%, H3 43.5%, H1 31.6%였다. H2는 n=3이라 해석하지
+않는다. 이는 weighted branch가 더 작거나 애매한 대상을 제공해 VLM abstention이 늘어난다는
+가설과 일치하지만, denominator가 전체 proposal이 아니라 mapping-miss subset이므로 stage의
+절대 VLM 성능으로 해석해서는 안 된다.
+
+### 7. 대표 confusion과 해석
+
+상위 오류에는 다음이 포함됐다.
+
+```text
+motor_scooter ← motorcycle
+ski_boot ← ski
+wet_suit / jersey / dress / jacket / sweater ← person
+bench / deck_chair / pillow ← chair
+monitor ← laptop_computer
+handle ← cabinet
+```
+
+상위 한 쌍의 빈도도 최대 4건이라 하나의 alias 버그가 전체를 지배하지 않는다. 오류는
+hypernym, part-whole, 인접 category, 세부 category granularity 전반에 분산돼 있다.
+
+![Phase 21C top confusions](<SAM evaluation/phase21_category_topn_curve/mapper_miss_audit_389img_v1/phase21c_top_confusions_iou50.png>)
+
+### 8. 최종 의사결정
+
+1. **N>4 확장을 core 실험에서 중단한다.** Phase 21 N=4는 expanded-budget 최고 관측값으로
+   유지하지만 mapper miss 0.28% 때문에 추가 N의 원인적 근거가 약하다.
+2. `normalized exact LVIS category`가 있으면 후보에 강제 포함하는 안전 규칙은 2개 사례를
+   고칠 수 있으나 별도 대규모 phase로 다루지 않는다.
+3. **다음 core 실험은 Phase 22 wavelet-necessity ablation**이다. Small GT의 84%가
+   mask-unreachable라는 결과가 proposal-side 개선 필요성을 재확인했다.
+4. VLM 후속은 Phase 22 이후로 둔다. Small/weighted unknown proposal을 겨냥한 selective
+   re-prompt와 medium/large semantic granularity prompt를 서로 다른 정책으로 설계한다.
+5. 모든 proposal을 비싼 CoT로 다시 처리하는 정책은 사용하지 않는다.
+
+### 9. 결과물
+
+```text
+WGSM/evaluate_phase21c_mapper_misses.py
+WGSM/visualize_phase21c_mapper_misses.py
+WGSM/run_phase21c_mapper_miss_audit.sh
+SAM evaluation/phase21_category_topn_curve/mapper_miss_audit_389img_v1/
+```
+
+---
+
+## Phase 22A — Wavelet Necessity 5장 응답 계약 및 SAM Smoke
+
+### 1. 확인하려는 질문
+
+Phase 21C에서 small GT의 84.01%가 어떤 raw SAM mask로도 IoU 0.50에 도달하지 못했다.
+따라서 Phase 22는 proposal front-end를 다시 조사한다. 첫 단계의 목적은 성능 순위를 성급히
+정하는 것이 아니라 다음 두 질문을 검증하는 것이다.
+
+1. 기존 WGSM의 이득이 SWT-Haar 고유 표현에서 오는가, 일반적인 multi-scale response에서도
+   재현되는가?
+2. 연산자별 성능 차이가 생길 경우 그것이 response 의미의 차이인지, 단순한 component/region
+   수 차이인지 구분할 수 있는가?
+
+SWT만 multi-scale인 불공정한 비교를 피하기 위해 Sobel과 LoG도 Gaussian
+`sigma={1,2,4}`의 3-level pyramid로 만들었다. 이후 percentile normalization, quantile
+threshold, isolated-only morphology, CC/filter, cross-scale association, sampling region,
+H1/H2/H3, Jitter, Budget Controller, SAM은 모두 동결했다. 대표 budget variant는
+`Hybrid-M32-raw-u0.75`, total budget은 128이다.
+
+### 2. 무결성 결과
+
+- 3 operators × 5 images = **15/15 case 정상 종료**
+- 모든 case에서 **128 points → 128 masks**
+- out-of-bounds 및 mask-shape 오류 0건
+- `smoke_report.json` 15개, `masks.npz` 15개 존재
+- 기존 Phase 14와 새 SWT adapter의 5장 `points`, `masks`, `scores`가 모두
+  **bitwise identical**
+
+마지막 항목은 매우 중요하다. Phase 22에서 관측될 SWT 성능 차이가 adapter를 붙이면서 생긴
+회귀가 아니라는 것을 실제 downstream 결과까지 포함해 확인했다.
+
+### 3. 5장 front-end 결과
+
+| Operator | Region 평균 | H1 후보 | H2 후보 | H3 후보 | Front-end 시간 |
+|---|---:|---:|---:|---:|---:|
+| SWT-Haar-L3 | 796.8 | 554.0 | 6,666.8 | 3,579.2 | 1.026 s |
+| Gaussian-Sobel-L3 | **510.6** | **280.8** | **5,158.4** | **3,104.4** | **0.564 s** |
+| Gaussian-LoG-L3 | 803.2 | 522.0 | **7,670.8** | 3,910.8 | 1.088 s |
+
+동일 quantile threshold 때문에 각 level foreground 비율은 거의 정확히 10%다. 그러나
+연결 형태가 달라 component와 region 수는 크게 달랐다.
+
+- Sobel은 큰 경계를 매끄럽게 연결해 SWT보다 region이 35.9% 적고 front-end가 약 45% 빠르다.
+- LoG는 양·음 곡률 주변의 이중 응답과 고주파 조각화를 만들어 region 수가 SWT와 비슷하고
+  H2 후보는 SWT보다 15.1% 많다.
+- SWT는 단순히 가장 많은 후보를 만드는 연산자는 아니지만, candidate density 관점에서는
+  Sobel보다 LoG 쪽에 가깝다.
+
+![Phase 22A response montage — image 139](<SAM evaluation/phase22_wavelet_necessity/response_smoke_5img_v1/000000000139_phase22_response_montage.png>)
+
+### 4. Component-cap confound 조기 발견
+
+5장 중 component cap이 발동한 이미지 수 `(L1,L2,L3)`는 다음과 같다.
+
+| Operator | Cap 발동 이미지 수 | Level별 평균 cap 제거 수 |
+|---|---:|---:|
+| SWT-Haar-L3 | 4 / 3 / 3 | 635.6 / 362.6 / 188.2 |
+| Gaussian-Sobel-L3 | 3 / 2 / 0 | 392.8 / 67.8 / 0.0 |
+| Gaussian-LoG-L3 | 4 / 4 / 3 | 767.2 / 766.8 / 64.2 |
+
+즉 frozen config만 비교하면 연산자 고유 response뿐 아니라 `max_components_per_level=400`
+포화와 그 이후 살아남는 component ranking도 함께 비교하게 된다. 이것은 구현 오류가 아니라
+예상했던 candidate-count mediator가 smoke 단계에서 실제로 나타난 것이다. 따라서 이후 결과는
+반드시 다음 두 축으로 나눠 해석한다.
+
+1. frozen-config: 실제 drop-in replacement로서의 성능
+2. count-matched: component/region density를 SWT 기준으로 통제한 연산자 고유 효과
+
+### 5. Budget 및 SAM 단계의 초기 관측
+
+weighted budget은 항상 32개라 candidate 수가 수천 개 달라도 최종 stage 분포 차이는 작았다.
+
+| Operator | 최종 H1 | 최종 H2 | 최종 H3 | IoU>0.98 mask pair 평균 |
+|---|---:|---:|---:|---:|
+| SWT-Haar-L3 | 10.4 | 0.8 | 20.8 | 986.6 |
+| Gaussian-Sobel-L3 | 7.8 | 0.0 | 24.2 | 923.6 |
+| Gaussian-LoG-L3 | 8.4 | 1.0 | 22.6 | **868.2** |
+
+이 표본은 5장뿐이고 285.jpg의 대형 곰 mask 중복이 평균을 크게 지배하므로 성능 결론으로
+사용하지 않는다. 또한 각 operator가 별도 프로세스로 실행되어 첫 이미지 SAM 시간에는 GPU
+warm-up이 포함되므로 이 smoke의 SAM 평균 시간도 비교 지표로 사용하지 않는다.
+
+### 6. 시각적 해석과 결정
+
+- 세 연산자 모두 주요 물체 경계와 내부 texture에 유효한 response를 생성했다.
+- Sobel은 scale이 커질수록 넓고 연속적인 윤곽을 유지하며 가장 희소한 region 집합을 만든다.
+- LoG는 작은 texture와 반복 패턴을 매우 적극적으로 분해한다. dense-small에는 유리할 가능성이
+  있지만 배경 조각화와 cap 포화 위험도 가장 크다.
+- SWT는 세부 texture와 구조적 윤곽을 함께 유지하지만 이미지에 따라 800–1,000개 가까운
+  region이 생성된다.
+
+따라서 5장만으로 wavelet necessity를 판정하지 않는다. **다음 단계는 새 SAM inference 없이
+50장 front-end density/runtime 진단을 수행해 cap 포화와 candidate-count 차이가 안정적인지
+확인하는 것**이다. 그 결과가 정상일 때만 400장 frozen-config end-to-end 평가로 넘어간다.
+
+![Phase 22A dense-texture example — image 632](<SAM evaluation/phase22_wavelet_necessity/response_smoke_5img_v1/000000000632_phase22_response_montage.png>)
+
+### 7. 결과물
+
+```text
+WGSM/multiscale_response.py
+WGSM/test_multiscale_response.py
+WGSM/visualize_phase22_response_ablation.py
+WGSM/evaluate_phase22_frontend_diagnostics.py
+WGSM/run_phase22_wavelet_necessity.sh
+SAM evaluation/phase22_wavelet_necessity/response_smoke_5img_v1/
+SAM evaluation/phase22_wavelet_necessity/sam_smoke_5img_v1/
+```
+
+---
+
+## Phase 22B — 50장 Front-End Candidate-Density 및 Runtime 진단
+
+### 1. 실험 목적
+
+Phase 22A의 5장 smoke에서 Sobel은 훨씬 적은 region을, LoG는 많은 CC/H2 후보를 만들었고
+component cap도 연산자마다 다르게 발동했다. Phase 22B는 새 SAM inference 없이 50장으로
+확장해 다음을 확인했다.
+
+1. 5장 차이가 특정 이미지의 우연인지, 연산자 고유의 안정적인 구조인지
+2. 동일 10% quantile support에서도 connectivity와 cross-scale association이 얼마나 달라지는지
+3. frozen-config 성능을 해석할 때 component cap과 candidate density를 mediator로 반드시
+   다뤄야 하는지
+4. 400장 end-to-end 평가를 실행할 만큼 구현과 runtime이 안정적인지
+
+### 2. 무결성
+
+- 요청 이미지: 50장
+- 예상 case: 50 × 3 operators = 150
+- 성공: **150/150**
+- 실패: **0**
+- Gaussian scale: 사전 동결한 `sigma={1,2,4}` 유지
+- level별 foreground ratio: 세 연산자 모두 약 0.10
+
+따라서 이후 차이는 threshold가 더 많은 픽셀을 선택해서 생긴 것이 아니라, 같은 양의 픽셀이
+어떤 형태로 연결되고 어떤 cross-scale group을 만드는지의 차이다.
+
+### 3. 전체 front-end 결과
+
+| Operator | Region | Singleton | Multilevel | Primary edge | H1 | H2 | H3 | Front-end |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| SWT-Haar-L3 | 690.56 | 542.14 | 148.42 | 190.36 | 398.72 | 4,973.08 | 3,031.20 | 0.707 s |
+| Gaussian-Sobel-L3 | **379.64** | **278.66** | **100.98** | **127.08** | **183.10** | **3,451.32** | **2,299.38** | **0.362 s** |
+| Gaussian-LoG-L3 | 698.46 | 510.68 | **187.78** | **235.96** | 401.98 | **6,021.56** | **3,534.76** | 0.756 s |
+
+Sobel은 SWT 대비 평균 region이 45.0%, H1이 54.1%, H2가 30.6%, H3가 24.1% 적다.
+중요하게도 **50장 전부에서 Sobel region 수가 SWT보다 적었다.** SWT와 Sobel region 수의
+상관계수는 0.864이므로 이미지 난이도에 함께 반응하면서도 일관되게 더 희소한 front-end다.
+속도도 SWT의 51.2% 수준이다.
+
+LoG는 평균 region 수가 SWT와 거의 같다(+1.1%). 그러나 H2는 21.1%, H3는 16.6%,
+multilevel region은 26.5% 더 많다. 즉 단순한 최종 region 개수만 보면 같은 밀도처럼 보이지만,
+LoG는 더 많은 cross-scale 연결과 훨씬 큰 내부 후보 pool을 만든다.
+
+![Phase 22B candidate flow](<SAM evaluation/phase22_wavelet_necessity/frontend_diagnostic_50img_v1/phase22_frontend_candidate_flow.png>)
+
+### 4. Component cap 정량화
+
+| Operator | L1 cap | L2 cap | L3 cap | 평균 cap 제거 L1/L2/L3 |
+|---|---:|---:|---:|---:|
+| SWT-Haar-L3 | 66% | 36% | 24% | 252.72 / 108.84 / 40.92 |
+| Gaussian-Sobel-L3 | 28% | 6% | **0%** | 90.84 / 9.66 / 0.00 |
+| Gaussian-LoG-L3 | **70%** | **66%** | 14% | **337.46 / 292.26 / 12.62** |
+
+특히 LoG L2는 이미지의 66%에서 cap이 발동하고 이미지당 평균 292.26개가 cap 때문에
+제거됐다. SWT L2의 108.84개보다 2.68배 많다. 반면 Sobel L3는 cap이 단 한 번도 발동하지
+않았다.
+
+이는 매우 중요한 방법론적 발견이다. frozen config에서 operator를 바꾸면 response뿐 아니라
+다음 정책도 함께 달라진다.
+
+```text
+raw connected components
+→ min-area/filter
+→ top-400 cap survivor ranking
+→ cross-scale association
+→ region/candidate pool
+```
+
+따라서 frozen-config 결과는 “현재 시스템에 그대로 넣었을 때 어느 연산자가 좋은가”에는 답하지만,
+“wavelet 표현 자체가 gradient보다 우월한가”에는 단독으로 답하지 못한다. 후자는 반드시
+count-matched diagnostic과 held-out 검증이 필요하다.
+
+![Phase 22B component cap](<SAM evaluation/phase22_wavelet_necessity/frontend_diagnostic_50img_v1/phase22_component_cap_profile.png>)
+
+### 5. Runtime 해석
+
+순수 response 계산은 SWT 0.0289초, Sobel 0.0145초, LoG 0.0147초로 Gaussian 연산자가 약
+2배 빠르다. 그러나 LoG 전체 front-end는 0.756초로 SWT 0.707초보다 오히려 느리다. 절약한
+response 시간이 더 많은 CC, association, region/candidate 처리 비용으로 상쇄됐기 때문이다.
+Sobel은 response와 downstream이 모두 가벼워 전체에서도 0.362초로 가장 빠르다.
+
+### 6. 의사결정
+
+1. 구현은 150/150 성공했고 5장 관측이 50장에서 안정적으로 재현됐으므로 **400장
+   frozen-config end-to-end 평가를 진행한다.**
+2. frozen-config 결과는 drop-in replacement 결과로만 해석한다.
+3. 400장 이후 SWT 기준으로 level별 CC 또는 최종 region 수를 맞추는 count-matching calibration을
+   dev에서 수행한다.
+4. Sobel이 frozen-config에서 비슷한 성능을 내면, 절반 수준의 계산량과 훨씬 적은 candidate로
+   같은 성능을 내는 강력한 단순 baseline이 된다.
+5. LoG가 좋아도 cap 포화의 영향과 연산자 표현 효과를 분리하기 전에는 wavelet 불필요 결론을
+   내리지 않는다.
+
+### 7. 결과물
+
+```text
+WGSM/visualize_phase22_frontend_diagnostics.py
+SAM evaluation/phase22_wavelet_necessity/frontend_diagnostic_50img_v1/
+├── phase22_candidate_count_by_operator.csv
+├── phase22_candidate_count_by_operator_summary.csv
+├── phase22_frontend_diagnostic_summary.json
+├── phase22_frontend_candidate_flow.png
+└── phase22_component_cap_profile.png
+```

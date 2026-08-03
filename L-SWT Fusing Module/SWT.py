@@ -54,7 +54,17 @@ class WaveletLevelData:
     
 
 class SWT_generator(object):
-    def __init__(self, img_path: str, wavelet: str ='haar', level: int = 3, low_percentile: float=1.0, high_percentile: float=99.0, normalizatoin_e: float=1e-8, flat_span_threshold: float=1e-6):
+    def __init__(
+        self,
+        img_path: str,
+        wavelet: str = 'haar',
+        level: int = 3,
+        low_percentile: float = 1.0,
+        high_percentile: float = 99.0,
+        normalizatoin_e: float = 1e-8,
+        flat_span_threshold: float = 1e-6,
+        verbose: bool = False,
+    ):
         """
         Span description
 
@@ -83,6 +93,7 @@ class SWT_generator(object):
 
         self.normalization_e = normalizatoin_e
         self.flat_span_threshold = flat_span_threshold
+        self.verbose = verbose
 
         self._validate_config()
 
@@ -230,33 +241,33 @@ class SWT_generator(object):
         
         img = img.astype(np.float32) / 255.0
         
-        #breakpoint()
-        print(f"image shape: {img.shape}, img.dtype: {img.dtype}")
+        if self.verbose:
+            print(f"image shape: {img.shape}, img.dtype: {img.dtype}")
 
         h, w = img.shape
         factor = 2 ** self.level
         new_h = int(np.ceil(h / factor) * factor)
         new_w = int(np.ceil(w / factor) * factor)
         
-        #breakpoint()
-        print(f"new_h: {new_h}, new_w: {new_w}")
+        if self.verbose:
+            print(f"new_h: {new_h}, new_w: {new_w}")
 
         pad_h = new_h - h
         pad_w = new_w - w
 
-        #breakpoint()
-        print(f"pad_h: {pad_h}, pad_w: {pad_w}")
+        if self.verbose:
+            print(f"pad_h: {pad_h}, pad_w: {pad_w}")
 
         img_padded = cv2.copyMakeBorder(img, 0, pad_h, 0, pad_w, borderType=cv2.BORDER_REFLECT)
         
-        #breakpoint()
-        print(f"img_padded.shape: {img_padded.shape}")
+        if self.verbose:
+            print(f"img_padded.shape: {img_padded.shape}")
 
         coeffs_swt = pywt.swt2(img_padded, self.wavelet, level=self.level)
         
-        #breakpoint()
-        print(f"len(coeffs_swt): {len(coeffs_swt)}, self.level: {self.level}. They must be the same value.")
-        print(f"cH shape들을 한번에 확인합니다: {[c[1][0].shape for c in coeffs_swt]}")
+        if self.verbose:
+            print(f"len(coeffs_swt): {len(coeffs_swt)}, self.level: {self.level}. They must be the same value.")
+            print(f"cH shape들을 한번에 확인합니다: {[c[1][0].shape for c in coeffs_swt]}")
 
         level_results : Dict[int, WaveletLevelData] = {}
 
@@ -267,14 +278,14 @@ class SWT_generator(object):
             cV = np.asarray(cV[:h, :w], dtype=np.float32)
             cD = np.asarray(cD[:h, :w], dtype=np.float32)
 
-            #breakpoint()
-            print(f"cH's shape: {cH.shape}, cV's shape: {cV.shape}, cD's shape: {cD.shape}")
+            if self.verbose:
+                print(f"cH's shape: {cH.shape}, cV's shape: {cV.shape}, cD's shape: {cD.shape}")
 
             # M_l
             response = np.abs(cH) + np.abs(cV) + np.abs(cD)
 
-            #breakpoint()
-            print(f"respose map M_l's shape: {response.shape}\nResponse.min(): {response.min()}, Response.max(): {response.max()}")
+            if self.verbose:
+                print(f"respose map M_l's shape: {response.shape}\nResponse.min(): {response.min()}, Response.max(): {response.max()}")
 
 
             # M_l마다 독립적으로 percentile normalization한다.

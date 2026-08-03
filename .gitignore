@@ -5,3 +5,16 @@ sam2.1_hiera_large.pt
 sam2.1_l.pt
 data/
 Seher_code/
+
+# SAM evaluation 대량 산출물 (케이스당 1개씩 생겨서 수천 개로 불어남).
+# 코드/README/EXPERIMENT_LOG/요약 csv/대표 이미지 몇 장만 선별 커밋하는 게 원칙.
+**/masks.npz
+**/points_overlay.png
+**/mask_union_overlay.png
+**/smoke_report.json
+
+# 재생성 가능한 런타임/대용량 중간 산출물.
+**/__pycache__/
+*.pyc
+*.jsonl
+*.log

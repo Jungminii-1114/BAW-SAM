@@ -51,7 +51,6 @@ for _p in (_SWT_MODULE_DIR, _THIS_DIR, _JUNGMIN_ROOT):
 from ultralytics import SAM
 from config import BudgetConfig, QualityDiversityConfig, UniformBranchConfig
 from budget_controller import FinalQuery, BudgetController, BudgetAllocationDiagnostic, StageQualityNormalization, RegionCandidatePool, RegionCandidate
-from SWT import SWT_generator
 from H1 import H1InteriorCandidateBuilder, H1Config
 from H2 import H2BoundaryOffsetCandidateBuilder, H2Config
 from H3 import H3RegionGridCandidateBuilder, H3Config
@@ -63,6 +62,12 @@ from sampling_region import SamplingRegionBuilder, SamplingRegionConfig
 from Jitter import JitterBuilder, JitterConfig
 from Region_score import RegionScoreBuilder, RegionScoreConfig
 from main_execution import build_region_candidate_pools
+from multiscale_response import (
+    MultiScaleResponseBuilder,
+    MultiScaleResponseConfig,
+    ResponseOperator,
+    response_diagnostics_as_dict,
+)
 
 
 IMAGE_DIR = os.path.join(_JUNGMIN_ROOT, "data", "val2017")
@@ -99,6 +104,15 @@ def parse_args() -> argparse.Namespace:
                    help="Optional run folder name under output-dir. Defaults to run_YYYYMMDD_HHMMSS.")
     p.add_argument("--no-run-subdir",   action="store_true",
                    help="Write directly into output-dir. Use only when intentionally overwriting/refreshing a run.")
+    p.add_argument(
+        "--response-operator",
+        default=ResponseOperator.SWT_HAAR_L3.value,
+        choices=[operator.value for operator in ResponseOperator],
+        help=(
+            "Phase 22 response front-end. Only this operator changes; "
+            "Threshold through Postprocess remain frozen."
+        ),
+    )
     
     return p.parse_args()
 
@@ -174,10 +188,15 @@ class PrebudgetResult:
     regions: list
     pools: list[RegionCandidatePool]
     img_shape: tuple[int, int]
+    pipeline_diagnostic: dict
 
-def run_pipeline(image_path: str):
-    swt = SWT_generator(img_path=image_path)
-    level_data = swt.generate()
+def run_pipeline(
+    image_path: str,
+    response_operator: ResponseOperator = ResponseOperator.SWT_HAAR_L3,
+):
+    level_data = MultiScaleResponseBuilder(
+        MultiScaleResponseConfig(operator=response_operator)
+    ).build(image_path)
 
     threshold_builder = ThresholdBuilder(ThresholdConfig(mode=ThresholdMethods.QUANTILE))
     morphology_builder = MorphologyBuilder(MorphologyConfig(mode=MorphologyMethods.ISOLATED_ONLY))
@@ -185,13 +204,23 @@ def run_pipeline(image_path: str):
     filter_builder = ComponentFilterBuilder(ComponentFilterConfig())
 
     level_results = {}
+    threshold_diagnostics = {}
+    morphology_diagnostics = {}
+    component_filter_diagnostics = {}
     for level in sorted(level_data.keys()):
         m_tilde = level_data[level].normalized_response
-        binary_map, _ = threshold_builder.build(m_tilde, level)
-        cleaned_map, _ = morphology_builder.build(binary_map, level)
+        binary_map, threshold_diagnostic = threshold_builder.build(m_tilde, level)
+        cleaned_map, morphology_diagnostic = morphology_builder.build(binary_map, level)
         cc_result = cc_builder.build(cleaned_map, m_tilde, level)
-        filtered_result, _ = filter_builder.build(cc_result)
+        filtered_result, filter_diagnostic = filter_builder.build(cc_result)
         level_results[level] = filtered_result
+        threshold_diagnostics[str(level)] = vars(threshold_diagnostic)
+        morphology_diagnostics[str(level)] = vars(morphology_diagnostic)
+        component_filter_diagnostics[str(level)] = {
+            **vars(filter_diagnostic),
+            "raw_cc_count": int(cc_result.num_components),
+            "filtered_cc_count": int(filtered_result.num_components),
+        }
 
     assoc = CrossScaleAssociationBuilder(AssociationConfig()).build(level_results)
     img_shape = level_data[sorted(level_data.keys())[0]].normalized_response.shape
@@ -202,11 +231,26 @@ def run_pipeline(image_path: str):
         img_shape,
     )
 
-    return sr_result.regions, img_shape
+    pipeline_diagnostic = {
+        "response": response_diagnostics_as_dict(level_data, response_operator),
+        "threshold": threshold_diagnostics,
+        "morphology": morphology_diagnostics,
+        "component_filter": component_filter_diagnostics,
+        "association": vars(assoc.diagnostic),
+        "sampling_region": vars(sr_result.diagnostic),
+    }
 
-def build_pools_once(image_path: str) -> PrebudgetResult:
+    return sr_result.regions, img_shape, pipeline_diagnostic
+
+def build_pools_once(
+    image_path: str,
+    response_operator: ResponseOperator = ResponseOperator.SWT_HAAR_L3,
+) -> PrebudgetResult:
     """As Budget Controller's input is `ReggionCandidatePool`, we need to build pool in this function."""
-    regions, img_shape = run_pipeline(image_path)
+    regions, img_shape, pipeline_diagnostic = run_pipeline(
+        image_path,
+        response_operator=response_operator,
+    )
 
     h1 = H1InteriorCandidateBuilder(H1Config()).build(regions, img_shape)
     h2 = H2BoundaryOffsetCandidateBuilder(H2Config()).build(regions, img_shape)
@@ -229,10 +273,19 @@ def build_pools_once(image_path: str) -> PrebudgetResult:
         img_shape,
     )
 
+    pipeline_diagnostic["candidates"] = {
+        "H1": int(len(h1.candidates)),
+        "H2": int(len(h2.candidates)),
+        "H3": int(len(h3.candidates)),
+        "jittered_pool_total": int(sum(len(pool.candidates) for pool in pools)),
+        "region_pool_count": int(len(pools)),
+    }
+
     return PrebudgetResult(
         regions=regions,
         pools=pools,
         img_shape=img_shape,
+        pipeline_diagnostic=pipeline_diagnostic,
     )
 
 def get_variants() -> list[VariantSpec]:
@@ -835,6 +888,7 @@ def summarize_scores(scores: np.ndarray | None) -> dict:
 
 def main():
     args = parse_args()
+    response_operator = ResponseOperator(args.response_operator)
 
     checkpoint = args.checkpoint or args.model or CHECKPOINT
     if not os.path.isabs(checkpoint):
@@ -898,9 +952,18 @@ def main():
                     regions=[],
                     pools=[],
                     img_shape=read_image_shape(image_path),
+                    pipeline_diagnostic={
+                        "response": {
+                            "operator": "bypassed_dense_grid",
+                            "reason": "DenseGrid-128 does not use the WGSM response pipeline",
+                        }
+                    },
                 )
             else:
-                prebudget = build_pools_once(image_path)
+                prebudget = build_pools_once(
+                    image_path,
+                    response_operator=response_operator,
+                )
             pipeline_sec = time.time() - pipeline_start
         except Exception as e:
             pipeline_sec = time.time() - pipeline_start
@@ -908,6 +971,7 @@ def main():
                 summary_rows.append({
                     "image": image,
                     "variant": variant.name,
+                    "response_operator": response_operator.value,
                     "status": "pipeline_failed",
                     "error": repr(e),
                     "pipeline_sec": pipeline_sec,
@@ -992,7 +1056,9 @@ def main():
                         "stage_quality_normalization": variant.stage_quality_normalization,
                     },
                     "checkpoint": checkpoint,
+                    "response_operator": response_operator.value,
                     "img_shape": list(prebudget.img_shape),
+                    "pipeline_diagnostic": make_json_safe(prebudget.pipeline_diagnostic),
                     "diagnostic": diagnostic.__dict__,
                     "validation": report,
                     "timings": {
@@ -1023,6 +1089,7 @@ def main():
                 summary_row = {
                     "image": image,
                     "variant": variant.name,
+                    "response_operator": response_operator.value,
                     "status": "ok" if report["ok"] else "validation_failed",
                     "error": "; ".join(report["errors"]),
                     "final_query_count": len(final_queries),
@@ -1050,12 +1117,22 @@ def main():
                     "allocate_sec": allocate_sec,
                     "sam_sec": sam_time,
                 }
+                candidate_diag = prebudget.pipeline_diagnostic.get("candidates", {})
+                sampling_diag = prebudget.pipeline_diagnostic.get("sampling_region", {})
+                summary_row.update({
+                    "pipeline_region_count": sampling_diag.get("output_region_count", ""),
+                    "pipeline_H1_candidate_count": candidate_diag.get("H1", ""),
+                    "pipeline_H2_candidate_count": candidate_diag.get("H2", ""),
+                    "pipeline_H3_candidate_count": candidate_diag.get("H3", ""),
+                    "pipeline_jittered_pool_total": candidate_diag.get("jittered_pool_total", ""),
+                })
                 summary_row.update(score_stats)
 
             except Exception as e:
                 summary_row = {
                     "image": image,
                     "variant": variant.name,
+                    "response_operator": response_operator.value,
                     "status": "failed",
                     "error": repr(e),
                     "pipeline_sec": pipeline_sec,
