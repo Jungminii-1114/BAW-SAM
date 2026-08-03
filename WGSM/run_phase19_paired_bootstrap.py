@@ -695,7 +695,8 @@ def main() -> None:
     config = {
         "phase17_root": str(phase17_root),
         "preregistration_commit": PREREGISTRATION_COMMIT,
-        "replicates": args.replicates,
+        "replicates_target": args.replicates,
+        "replicate_targets_history": [args.replicates],
         "seed": args.seed,
         "workers": args.workers,
         "identity_check": not args.skip_identity_check,
@@ -713,7 +714,6 @@ def main() -> None:
         old_config = load_json(config_path)
         immutable_keys = (
             "phase17_root",
-            "replicates",
             "seed",
             "input_sha256",
             "variants",
@@ -729,6 +729,22 @@ def main() -> None:
                 f"Output already contains replicates. Use --resume or a new directory: "
                 f"{output_dir}"
             )
+        completed_before_resume = read_completed(jsonl_path)
+        if completed_before_resume and not args.resume:
+            raise RuntimeError("Existing replicates require --resume.")
+        if completed_before_resume and max(completed_before_resume) >= args.replicates:
+            if len(completed_before_resume) > args.replicates:
+                raise RuntimeError(
+                    "The requested target is smaller than the existing completed run."
+                )
+        history = list(old_config.get("replicate_targets_history", []))
+        if not history and "replicates_target" in old_config:
+            history = [int(old_config["replicates_target"])]
+        if args.replicates not in history:
+            history.append(args.replicates)
+        config["replicate_targets_history"] = history
+        with config_path.open("w", encoding="utf-8") as handle:
+            json.dump(config, handle, indent=2, ensure_ascii=False)
     else:
         with config_path.open("w", encoding="utf-8") as handle:
             json.dump(config, handle, indent=2, ensure_ascii=False)
@@ -806,8 +822,12 @@ def main() -> None:
         raise RuntimeError(f"Bootstrap run ended with missing replicates: {missing}")
     ordered_records = [completed[index] for index in range(args.replicates)]
     write_outputs(output_dir, ordered_records, expected, args.seed)
+    checkpoint_dir = output_dir / "checkpoints" / f"b{args.replicates}"
+    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    write_outputs(checkpoint_dir, ordered_records, expected, args.seed)
     print(f"[done] {output_dir}")
     print(f"[done] {output_dir / 'phase19_paired_bootstrap_summary.csv'}")
+    print(f"[checkpoint] {checkpoint_dir}")
 
 
 if __name__ == "__main__":
