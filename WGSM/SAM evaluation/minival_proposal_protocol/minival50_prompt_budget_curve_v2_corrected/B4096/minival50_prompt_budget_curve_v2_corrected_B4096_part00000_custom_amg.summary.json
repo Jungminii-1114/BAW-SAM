@@ -1,0 +1,41 @@
+{
+  "gt": "/mnt/nvme1/Jungmin/data/annotations/lvis_v1_minival.json",
+  "image_dir": "/mnt/nvme1/Jungmin/data/val2017",
+  "checkpoint": "/mnt/nvme1/Jungmin/sam2.1_l.pt",
+  "mode": "custom_amg",
+  "run_name": "minival50_prompt_budget_curve_v2_corrected_B4096",
+  "start_index": 0,
+  "selected_image_count": 50,
+  "variants": {
+    "DenseGrid-128": {
+      "output": "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival50_prompt_budget_curve_v2_corrected/B4096/minival50_prompt_budget_curve_v2_corrected_B4096_DenseGrid-128_part00000_custom_amg.jsonl",
+      "completed_images": 50,
+      "input_points": 204800,
+      "output_proposals": 6599,
+      "sam_seconds": 416.0491144657135
+    },
+    "Hybrid-M32-raw-u0.75": {
+      "output": "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival50_prompt_budget_curve_v2_corrected/B4096/minival50_prompt_budget_curve_v2_corrected_B4096_Hybrid-M32-raw-u0.75_part00000_custom_amg.jsonl",
+      "completed_images": 50,
+      "input_points": 204800,
+      "output_proposals": 6475,
+      "sam_seconds": 415.9900236129761
+    },
+    "UniformOnly-128": {
+      "output": "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival50_prompt_budget_curve_v2_corrected/B4096/minival50_prompt_budget_curve_v2_corrected_B4096_UniformOnly-128_part00000_custom_amg.jsonl",
+      "completed_images": 50,
+      "input_points": 204800,
+      "output_proposals": 6467,
+      "sam_seconds": 415.7746629714966
+    }
+  },
+  "sam_internal_settings": {
+    "production_points_stride": 64,
+    "points_batch_size": 64,
+    "crop_n_layers": 0,
+    "pred_iou_thresh": 0.5,
+    "stability_thresh": 0.75,
+    "gen_nms_thresh": 0.7
+  },
+  "wgsm_postprocess_applied": false
+}

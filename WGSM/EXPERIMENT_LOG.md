@@ -9429,3 +9429,232 @@ SAM evaluation/minival_proposal_protocol/
     ├── B256/
     └── B512~B4096/            # 기록 시점 진행 중
 ```
+
+---
+
+## Phase 23B — Minival 50장 B4096 완료 및 M=512 용량 포화 진단
+
+### 1. 확인하려는 질문
+
+Phase 23A의 primary 설정인 `Hybrid-M32-raw-u0.75`는 total budget이 4,096으로 증가해도
+weighted branch가 사용할 수 있는 active region을 32개로 고정한다. 명목상 weighted budget은
+1,024개이므로 단순 평균으로는 region당 32개를 배정해야 한다.
+
+그러나 실제 region candidate capacity가 quota보다 작으면 남은 weighted budget은 uniform branch로
+재배분된다. 따라서 B4096에서 WGSM의 성능이 Uniform에 근접하는 원인이 다음 중 무엇인지 분리할
+필요가 있었다.
+
+1. **M=32 용량 포화 가설:** weighted 후보를 담을 region이 너무 적어 명목 weighted budget을
+   실제로 사용하지 못한다.
+2. **과집중 가설:** 같은 32개 region에 많은 query를 집중하므로 새로운 물체를 탐색하지 못한다.
+3. **유용성 가설:** M을 늘려 더 많은 region에 weighted query를 배치하면 실제 class-agnostic
+   proposal recall도 증가한다.
+
+이를 위해 M=32를 결과를 보고 변경한 새 기본값으로 취급하지 않고, 사전 지정한 진단 설정
+`Hybrid-M512-raw-u0.75`를 **B4096에서만** 실행했다. M=512는
+
+$$
+M(B) = \frac{\text{weighted budget}}{2}
+     = \frac{1024}{2}
+     = 512
+$$
+
+로 정해, active region당 평균 약 2개의 weighted query를 배정하려는 설정이다.
+
+### 2. 통제 조건
+
+M 이외의 조건은 primary B4096과 완전히 동일하게 고정했다.
+
+| 항목 | 설정 |
+|---|---|
+| 평가 subset | 동일한 LVIS minival 50장 |
+| GT 수 | 574개 |
+| point-prompt budget | 이미지당 4,096개 |
+| uniform fraction | 0.75 |
+| nominal weighted/uniform budget | 1,024 / 3,072 |
+| quality mode | `raw` |
+| SAM checkpoint | `sam2.1_l.pt` |
+| SAM generation | `custom_amg`, point prompt |
+| SAM batch | `points_batch_size=64` |
+| crop | `crop_n_layers=0` |
+| SAM filters | `pred_iou_thresh=0.50`, `stability_thresh=0.75` |
+| generator NMS | `gen_nms_thresh=0.70` |
+| WGSM Postprocessor | 미적용 |
+| VLM/CLIP | 미적용 |
+| Recall hit 정의 | GT bbox와 proposal bbox의 IoU ≥ 0.50 |
+| size bucket | GT **bbox area** 기준 |
+| headline score threshold | 0.50 |
+
+이 비교는 point selection과 M의 영향만 확인하는 class-agnostic proposal 실험이다. Phase 17의
+VLM/CLIP category-conditioned AP/AR과 섞어서 해석하지 않는다.
+
+### 3. Primary M=32 budget curve 최종 완료
+
+corrected v2는 B128, B256, B512, B1024, B4096의 5개 budget을 모두 50장에 대해 완료했다.
+`BUDGET_CURVE_COMPLETE.json`의 완료 시각은 2026-08-04 00:36:25 UTC이며, 모든 budget에서
+DenseGrid, Uniform, WGSM-M32 결과가 존재한다.
+
+특히 B4096의 입력 계약은 다음과 같이 통과했다.
+
+- 방법별 50/50 이미지 완료
+- 이미지당 query 4,096개
+- query 좌표 4,096개 unique
+- out-of-bounds 0개
+- `final_shortfall=0`
+- 과거 실패 이미지 `37777`도 완료
+- M32 exact-budget fallback은 `37777`에서만 88개 발생
+
+M32의 nominal weighted budget은 1,024였지만 실제 positive region quota 합은 이미지당
+최소 263, 평균 **431.18**, 최대 547에 그쳤다. 따라서 평균 **592.82개**의 weighted budget이
+uniform 쪽으로 재배분됐고, 실제 uniform budget은 평균 **3,664.82개**였다.
+
+이 결과로 **M=32에서 high-budget weighted capacity saturation이 실제로 발생한다는 가설은
+확정**됐다. 즉 기존 B4096 WGSM은 명목상 75:25 hybrid이지만, 실제 query 구성은 평균적으로
+약 89.5% uniform, 10.5% weighted에 가까웠다.
+
+### 4. M=512 실행 무결성과 allocation 변화
+
+M512 진단도 50/50 이미지를 정상 완료했다.
+
+- 총 input point: 204,800개 = 50 × 4,096
+- 총 output proposal: 6,547개
+- 누적 SAM 시간: 415.44초, 이미지당 약 8.31초
+- 모든 이미지 query count 4,096
+- 모든 이미지 unique query count 4,096
+- out-of-bounds 0
+- `final_shortfall=0`
+
+| Allocation 지표 | M=32 primary | M=512 diagnostic | 해석 |
+|---|---:|---:|---|
+| 요청 max active regions | 32 | 512 | 진단 레버 |
+| 실제 active regions, 평균 | 32.00 | **490.56** | 훨씬 넓은 region 탐색 |
+| weighted quota 합, 평균 | 431.18 | **1,022.12** | nominal 1,024를 거의 모두 사용 |
+| 실제 uniform budget, 평균 | 3,664.82 | **3,073.88** | 의도한 3,072에 근접 |
+| exact fallback, 합계 | 88 | 307 | 둘 다 `final_shortfall=0` |
+
+M512의 quota histogram은 quota 1이 4,616개, quota 2가 15,514개, quota 3이 3,260개로,
+대부분의 활성 region이 1~3개 query를 받았다. 이는 “region당 약 2개”라는 설계 의도가 실제로
+구현됐음을 뜻한다.
+
+예외는 usable area가 작은 `image_id=37777`이었다. 이 이미지는 active region 157개,
+weighted quota 930개, effective uniform budget 3,166개였고, 최종 4,096개 unique point를
+채우기 위해 exact fallback 307개가 사용됐다. 그러나 좌표 uniqueness, in-bounds,
+`final_shortfall=0` 계약은 모두 유지됐다.
+
+따라서 **M512는 M32의 용량 포화 문제를 성공적으로 제거했다.** 다음 질문은 이 구조적 수정이
+실제 Recall 개선으로 이어졌는가이다.
+
+### 5. Headline 결과 — bbox-area, IoU≥0.50, SAM score≥0.50
+
+| Method | Proposals | Proposals/image | Overall | Small | Medium | Large |
+|---|---:|---:|---:|---:|---:|---:|
+| **DenseGrid-B4096** | 6,599 | 131.98 | **67.60%** | **49.70%** | **88.62%** | **97.47%** |
+| Uniform-B4096 | 6,467 | 129.34 | 64.98% | 46.65% | 85.63% | **97.47%** |
+| **WGSM-M32-B4096** | 6,475 | 129.50 | **66.03%** | **47.87%** | **86.83%** | **97.47%** |
+| WGSM-M512-B4096 | 6,547 | 130.94 | 65.51% | 47.56% | 86.23% | 96.20% |
+
+M32는 Uniform과 proposal 수가 거의 같다(+8개)는 조건에서 다음 이득을 유지했다.
+
+- Overall: **+1.05%p**
+- Small: **+1.22%p**
+- Medium: **+1.20%p**
+- Large: 동률
+
+반면 M512는 M32보다 proposal을 72개 더 생성했지만 다음처럼 낮아졌다.
+
+- Overall: **−0.52%p**
+- Small: **−0.30%p**
+- Medium: **−0.60%p**
+- Large: **−1.27%p**
+
+즉 **“M=32 용량 포화가 존재한다”는 진단은 맞았지만, “포화를 제거하면 Recall이 개선된다”는
+후속 가설은 이 50장 표본에서 반증됐다.** 더 많은 weighted region에 예산을 넓게 뿌리는 것과
+유용한 object proposal을 만드는 것은 같은 문제가 아니다.
+
+![B4096 M32/M512 bbox-area recall comparison](<SAM evaluation/minival_proposal_protocol/minival50_b4096_m512_diagnostic_v1/comparison_bbox_area/minival_proposal_recall_curve.png>)
+
+### 6. GT 단위 paired 분석
+
+평균 Recall 차이가 몇 개 이미지의 우연인지 확인하기 위해 동일한 574개 GT 각각에 대해 M32와
+M512의 IoU≥0.50 hit 여부를 직접 짝지었다.
+
+| Paired outcome | GT 수 |
+|---|---:|
+| M32와 M512 모두 hit | 362 |
+| **M32만 hit** | **17** |
+| M512만 hit | 14 |
+| 둘 다 miss | 181 |
+| 합계 | 574 |
+
+따라서 M32는 379개, M512는 376개 GT를 회수했고 순차는 정확히 3개다. 이미지 단위로는
+M512 승 4장, 동률 40장, M512 패 6장이었다. 결과 차이는 극소수 이미지의 대규모 붕괴가 아니라,
+여러 이미지에서 작은 득실이 교환된 끝에 M32가 근소하게 앞선 형태다.
+
+| Size | M32만 hit | M512만 hit | Shared hit | Both miss | 순차(M512−M32) |
+|---|---:|---:|---:|---:|---:|
+| Small, 328 GT | 14 | 13 | 143 | 158 | −1 |
+| Medium, 167 GT | 2 | 1 | 143 | 21 | −1 |
+| Large, 79 GT | 1 | 0 | 76 | 2 | −1 |
+
+모든 size bucket에서 M512가 정확히 1개씩 순손실했다. 따라서 “M512가 small을 개선하지만
+large를 희생했다”처럼 특정 size에만 국한된 설명은 이 결과와 맞지 않는다.
+
+### 7. Score threshold별 보조 관찰
+
+headline인 0.50에서는 M32가 우세하지만, 높은 score threshold에서는 두 방법의 순위가 일부
+바뀐다.
+
+- t=0.60: Overall 동률 63.76%; M512 Medium +1.20%p, Small −0.30%p
+- t=0.80: M512 Overall 55.57% vs M32 55.05%, Small +1.22%p
+- t=0.85: M512 Overall 49.13% vs M32 48.95%
+- t=0.90: M512 Overall 40.07% vs M32 39.55%, Medium +2.40%p, Large −1.27%p
+
+이는 M512가 단순히 모든 operating point에서 열등한 것은 아니며 proposal score 분포를
+재배치했음을 시사한다. 다만 사수 protocol의 가장 포괄적인 headline operating point는
+SAM 생성 floor와 같은 t=0.50이므로, 현재 기본 결론은 M32 우세로 유지한다. 높은 threshold
+역전은 후속 calibration 분석용 보조 결과이지 M512 채택 근거가 아니다.
+
+### 8. 해석과 설계 결정
+
+이번 진단으로 얻은 가장 중요한 교훈은 다음과 같다.
+
+1. **구조 진단은 성공했다.** M32는 B4096에서 nominal weighted budget 1,024개 중 평균
+   431개만 실제 region quota로 사용한다.
+2. **단순 확장은 해결책이 아니었다.** M512는 평균 1,022개를 weighted branch에서 실제로
+   사용했지만 t=0.50 Recall은 M32보다 낮았다.
+3. **M32의 재배분은 일종의 regularization일 수 있다.** capacity가 부족한 weighted 예산을
+   uniform으로 되돌리는 현재 동작이 과도한 구조 집중을 막고 넓은 공간 coverage를 보존했을
+   가능성이 있다.
+4. **weighted quantity보다 weighted precision이 다음 병목이다.** 더 많은 region을 활성화하기
+   전에 새 region의 후보가 uniform point를 대체할 만큼 유용한지 판단하는 admission rule 또는
+   confidence calibration이 필요하다.
+5. **DenseGrid가 이 50장 pilot의 최상위다.** M512 튜닝을 계속하기보다 DenseGrid가 M32보다
+   Overall +1.57%p, Small +1.83%p 앞서는 원인을 paired GT/provenance로 조사하는 편이 더 높은
+   우선순위다.
+
+따라서 당장은 M512를 기본 설정으로 채택하지 않고, M32를 primary curve로 유지한다. M=64/128
+중간값 sweep은 가능한 후속 ablation이지만, 결과를 보고 M을 계속 조정하는 인상을 피하기 위해
+시간이 촉박한 현재의 최우선 실험으로 두지 않는다. 다음 우선순위는 동일 50장에서
+DenseGrid-only, M32-only GT를 추적해 WGSM의 weighted query가 실제로 이득/손실을 만드는 조건을
+분석하는 것이다. 그 뒤에만 region admission 또는 adaptive M을 사전 정의해 재검증한다.
+
+### 9. 결과물
+
+```text
+WGSM/run_minival50_b4096_m512_diagnostic.sh
+WGSM/evaluate_budget_controller_with_sam.py
+
+SAM evaluation/minival_proposal_protocol/
+├── minival50_prompt_budget_curve_v2_corrected/
+│   ├── B128, B256, B512, B1024, B4096/
+│   ├── combined_recall/
+│   └── BUDGET_CURVE_COMPLETE.json
+└── minival50_b4096_m512_diagnostic_v1/
+    ├── m512_allocation_diagnostics.json
+    ├── recall_bbox_area/
+    ├── comparison_bbox_area/
+    └── M512_DIAGNOSTIC_COMPLETE.json
+```
+
+대용량 raw JSONL은 재현을 위해 로컬에 보존하되 Git에는 올리지 않는다. Git에는 실행 코드,
+완료 마커, summary, compact CSV/JSON, 비교 curve와 본 문서만 포함한다.

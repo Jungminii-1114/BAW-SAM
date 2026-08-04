@@ -1,0 +1,67 @@
+{
+  "status": "complete",
+  "completed_at_utc": "2026-08-04T00:57:24.839937+00:00",
+  "question": "Does M=512 alleviate B4096 M=32 capacity saturation/concentration?",
+  "paired_image_count": 50,
+  "total_budget": 4096,
+  "size_area_source": "bbox",
+  "headline_t_0_50": [
+    {
+      "method": "DenseGrid-B4096",
+      "score_threshold": "0.5",
+      "proposal_count": "6599",
+      "proposals_per_gt_image": "131.98",
+      "proposals_per_dataset_image": "131.98",
+      "overall": "0.6759581881533101",
+      "rare": "1.0",
+      "common": "0.8166666666666667",
+      "frequent": "0.6527777777777778",
+      "small": "0.4969512195121951",
+      "medium": "0.8862275449101796",
+      "large": "0.9746835443037974"
+    },
+    {
+      "method": "Uniform-B4096",
+      "score_threshold": "0.5",
+      "proposal_count": "6467",
+      "proposals_per_gt_image": "129.34",
+      "proposals_per_dataset_image": "129.34",
+      "overall": "0.6498257839721254",
+      "rare": "0.9",
+      "common": "0.8166666666666667",
+      "frequent": "0.625",
+      "small": "0.46646341463414637",
+      "medium": "0.8562874251497006",
+      "large": "0.9746835443037974"
+    },
+    {
+      "method": "WGSM-M32-B4096",
+      "score_threshold": "0.5",
+      "proposal_count": "6475",
+      "proposals_per_gt_image": "129.5",
+      "proposals_per_dataset_image": "129.5",
+      "overall": "0.6602787456445993",
+      "rare": "1.0",
+      "common": "0.8333333333333334",
+      "frequent": "0.6329365079365079",
+      "small": "0.47865853658536583",
+      "medium": "0.8682634730538922",
+      "large": "0.9746835443037974"
+    },
+    {
+      "method": "WGSM-M512-B4096",
+      "score_threshold": "0.5",
+      "proposal_count": "6547",
+      "proposals_per_gt_image": "130.94",
+      "proposals_per_dataset_image": "130.94",
+      "overall": "0.6550522648083623",
+      "rare": "1.0",
+      "common": "0.8166666666666667",
+      "frequent": "0.628968253968254",
+      "small": "0.47560975609756095",
+      "medium": "0.8622754491017964",
+      "large": "0.9620253164556962"
+    }
+  ],
+  "comparison_csv": "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival50_b4096_m512_diagnostic_v1/comparison_bbox_area/minival_proposal_recall_by_threshold.csv"
+}
