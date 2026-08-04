@@ -1,0 +1,41 @@
+{
+  "status": "PASS",
+  "variants": {
+    "Uniform-B4096": {
+      "images": 500,
+      "points_per_image": 4096,
+      "weighted_budget": 0,
+      "proposals": 58094,
+      "proposals_per_image": 116.188,
+      "final_shortfall": 0,
+      "exact_budget_fallback_count": 1937,
+      "active_region_count_mean": 726.758,
+      "active_region_count_min": 89,
+      "active_region_count_max": 1031
+    },
+    "WGSM-u0.875-B4096": {
+      "images": 500,
+      "points_per_image": 4096,
+      "weighted_budget": 512,
+      "proposals": 59086,
+      "proposals_per_image": 118.172,
+      "final_shortfall": 0,
+      "exact_budget_fallback_count": 2943,
+      "active_region_count_mean": 32.0,
+      "active_region_count_min": 32,
+      "active_region_count_max": 32
+    },
+    "WGSM-u0.9375-B4096": {
+      "images": 500,
+      "points_per_image": 4096,
+      "weighted_budget": 256,
+      "proposals": 58926,
+      "proposals_per_image": 117.852,
+      "final_shortfall": 0,
+      "exact_budget_fallback_count": 2566,
+      "active_region_count_mean": 32.0,
+      "active_region_count_min": 32,
+      "active_region_count_max": 32
+    }
+  }
+}

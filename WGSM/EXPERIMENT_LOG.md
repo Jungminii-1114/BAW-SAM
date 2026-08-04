@@ -10659,3 +10659,141 @@ B512 조건에서는 `Hybrid-M32-raw-u0.9375`가 지금까지 가장 방어 가�
 - Combined official minival recall:
   - `recall_full_bbox_area/`
   - `recall_full_annotation_area/`
+
+---
+
+## Phase 23L — B4096 transfer check on 500 held-out official-minival images
+
+### 1. 실험 목적
+
+Phase 23K에서 B512 조건의 `Hybrid-M32-raw-u0.9375`는 official minival 전체에서 Small recall을
+작게 올렸지만, 사수 production baseline은 본질적으로 훨씬 큰 point budget을 사용하는 4096-point
+automatic mask generation regime이다. 따라서 다음 질문을 바로 확인했다.
+
+> **B512에서 관찰된 u0.9375의 Small 개선이 B4096 high-budget regime에서도 유지되는가?**
+
+이 실험은 official minival 전체를 바로 다시 도는 최종 실험이 아니라, 이미 준비해 둔 500장 held-out
+selector에서 수행한 transfer check다. 이 500장은 pilot 50장, B512 confirmatory 500장, B512 3,000장
+scale-up, smoke 30장과 겹치지 않도록 official minival image pool에서 별도로 고정했다.
+
+### 2. Controlled setting
+
+- Dataset: official LVIS minival 내 held-out 500 images
+- Selector: `SAM evaluation/minival_proposal_protocol/minival500_b4096_transfer_v1/heldout_500_b4096_image_ids.jsonl`
+- GT: `/mnt/nvme1/Seher/Dataset/lvis/lvis_v1_minival.json`
+- Metric: class-agnostic proposal recall, bbox IoU ≥ 0.50
+- Score threshold: SAM proposal score ≥ 0.50
+- Point budget: B4096, 즉 image당 4096 points
+- SAM mode: `custom_amg`
+- Filters: `pred_iou_thresh=0.50`, `stability_thresh=0.75`, `within_crop_iou=0.70`, `crop_n_layers=0`
+- Compared methods:
+  - `Uniform-B4096`
+  - `WGSM-u0.875-B4096`
+  - `WGSM-u0.9375-B4096`
+
+각 WGSM variant의 point allocation:
+
+| Variant | Uniform fraction | Uniform points | Weighted points | max_active_regions |
+|---|---:|---:|---:|---:|
+| Uniform-B4096 | 1.0000 | 4096 | 0 | 없음 |
+| WGSM-u0.875-B4096 | 0.8750 | 3584 | 512 | 32 |
+| WGSM-u0.9375-B4096 | 0.9375 | 3840 | 256 | 32 |
+
+### 3. Generation contract
+
+| Variant | Images | Points/image | Proposals | Proposals/image | final shortfall | exact budget fallback |
+|---|---:|---:|---:|---:|---:|---:|
+| Uniform-B4096 | 500 | 4096 | 58,094 | 116.19 | 0 | 1,937 |
+| WGSM-u0.875-B4096 | 500 | 4096 | 59,086 | 118.17 | 0 | 2,943 |
+| WGSM-u0.9375-B4096 | 500 | 4096 | 58,926 | 117.85 | 0 | 2,566 |
+
+검증:
+
+- 세 JSONL 모두 500 unique image rows
+- bad line 0
+- duplicate image row 0
+- `final_shortfall=0`
+- 모든 방법이 image당 4096 point budget을 만족
+
+주의: `exact_budget_fallback_count`가 0은 아니지만, 이것은 high-budget에서 margin/dedup/capacity 제약 때문에
+정확히 budget을 채우기 위해 fallback이 동원된 횟수다. 최종 `final_shortfall=0`이므로 budget invariant는
+깨지지 않았다.
+
+### 4. bbox-area 결과
+
+score threshold 0.50, bbox-area size split:
+
+| Method | Proposals | Proposals/image | Overall | Rare | Common | Frequent | Small | Medium | Large |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Uniform-B4096 | 58,094 | 116.19 | 70.53% | **86.67%** | 83.72% | 69.83% | 48.28% | 87.10% | 95.88% |
+| WGSM-u0.875-B4096 | 59,086 | 118.17 | 70.84% | 80.00% | **84.50%** | 70.14% | 48.74% | 87.37% | 95.88% |
+| WGSM-u0.9375-B4096 | 58,926 | 117.85 | **71.24%** | **86.67%** | 83.72% | **70.58%** | **49.36%** | **87.63%** | **95.98%** |
+
+Uniform 대비 delta:
+
+| Method | Proposal delta | Overall | Small | Medium | Large |
+|---|---:|---:|---:|---:|---:|
+| WGSM-u0.875-B4096 | +1.71% | +0.31%p | +0.46%p | +0.27%p | +0.00%p |
+| WGSM-u0.9375-B4096 | +1.43% | **+0.71%p** | **+1.08%p** | **+0.53%p** | **+0.10%p** |
+
+![B4096 transfer bbox recall curve](<SAM evaluation/minival_proposal_protocol/minival500_b4096_transfer_v1/run_b4096_500img_u0875_u09375_v1/recall_bbox_area/minival_proposal_recall_curve.png>)
+
+### 5. annotation-area 결과
+
+score threshold 0.50, annotation-area size split:
+
+| Method | Overall | Small | Medium | Large |
+|---|---:|---:|---:|---:|
+| Uniform-B4096 | 70.53% | 55.56% | 93.19% | **96.39%** |
+| WGSM-u0.875-B4096 | 70.84% | 56.00% | 93.40% | 96.24% |
+| WGSM-u0.9375-B4096 | **71.24%** | **56.39%** | **94.01%** | 96.24% |
+
+Uniform 대비 delta:
+
+| Method | Overall | Small | Medium | Large |
+|---|---:|---:|---:|---:|
+| WGSM-u0.875-B4096 | +0.31%p | +0.44%p | +0.21%p | -0.15%p |
+| WGSM-u0.9375-B4096 | **+0.71%p** | **+0.83%p** | **+0.82%p** | -0.15%p |
+
+### 6. Interpretation
+
+이 결과는 B512보다 훨씬 긍정적이다.
+
+1. **u0.9375가 B4096에서도 가장 안정적으로 우세하다.**  
+   bbox-area 기준 Overall +0.71%p, Small +1.08%p, Medium +0.53%p, Large +0.10%p다.
+   B512에서는 Small 개선과 Medium/Large 손실이 trade-off였지만, 이 500장 B4096 transfer에서는
+   Small뿐 아니라 Overall/Medium도 같이 좋아졌다.
+
+2. **proposal count 증가는 작다.**  
+   u0.9375는 Uniform보다 proposal이 832개 많고, 500장 기준 +1.43%다.
+   따라서 “proposal을 크게 늘려서 얻은 개선”이라기보다는, 거의 같은 proposal budget에서의
+   sampling policy 차이로 보는 것이 가능하다.
+
+3. **u0.875보다 u0.9375가 더 낫다.**  
+   B512 3,000장 scale-up에서 u0.875가 동률로 수렴했던 것과 일관되게,
+   weighted budget을 너무 많이 주는 것보다 256 weighted points만 넣는 보수적 u0.9375가 더 안정적이다.
+
+4. **사수 production baseline과 매우 가까운 regime이다.**  
+   이 500장 subset에서 Uniform-B4096의 bbox recall은 Overall 70.53%, Small 48.28%로,
+   사수 baseline 표의 Overall 70.14%, Small 48.64%와 매우 가까운 수준이다.
+   즉 프로토콜과 scale이 supervisor setting에 상당히 맞춰졌고, 이 조건에서 WGSM-u0.9375가
+   Small 49.36%까지 올랐다는 점이 중요하다.
+
+### 7. 현재 결론과 다음 단계
+
+현재까지의 가장 설득력 있는 policy는 `Hybrid-M32-raw-u0.9375`다.
+
+- B512 official minival 전체: Small은 작게 개선되지만 Medium/Large에 약간의 비용이 있음.
+- B4096 held-out 500장: Small/Overall/Medium이 함께 개선됨.
+
+다만 B4096 결과는 아직 500장 subset이므로, 최종 보고 전에 다음 중 하나가 필요하다.
+
+1. 같은 B4096 u0.9375 setting을 더 큰 official minival split으로 확장한다.
+2. 또는 500장 결과에 대해 paired/bootstrap uncertainty를 계산해 개선의 안정성을 먼저 확인한다.
+
+결과물:
+
+- `SAM evaluation/minival_proposal_protocol/minival500_b4096_transfer_v1/run_b4096_500img_u0875_u09375_v1/`
+- Generation contract: `contract_validation.json`
+- Bbox-area recall: `recall_bbox_area/`
+- Annotation-area recall: `recall_annotation_area/`
