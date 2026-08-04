@@ -1,0 +1,151 @@
+{
+  "gt": "/home/ljm/Documents/Codex/remote/Jungmin/data/annotations/lvis_v1_minival.json",
+  "iou_threshold": 0.5,
+  "size_area_source": "bbox",
+  "gt_selection": {
+    "start_index": 0,
+    "max_images": null,
+    "evaluation_image_ids_from": null,
+    "selected_images": 5000,
+    "selected_annotations": 50672
+  },
+  "score_thresholds": [
+    0.5,
+    0.6,
+    0.7,
+    0.75,
+    0.8,
+    0.85,
+    0.9
+  ],
+  "proposal_image_denominator": 5000,
+  "proposal_count_scope": "loaded",
+  "results": [
+    {
+      "method": "Production-Uniform-AMG",
+      "score_threshold": 0.5,
+      "proposal_count": 586207,
+      "overall": 0.7013538048626461,
+      "rare": 0.792156862745098,
+      "common": 0.7074942225156817,
+      "frequent": 0.7004726935089052,
+      "small": 0.4863928949727043,
+      "medium": 0.8672191639949186,
+      "large": 0.9655028660760813,
+      "proposals_per_gt_image": 117.2414,
+      "proposals_per_dataset_image": 117.2414
+    },
+    {
+      "method": "Production-Uniform-AMG",
+      "score_threshold": 0.6,
+      "proposal_count": 498941,
+      "overall": 0.6740014209030628,
+      "rare": 0.7725490196078432,
+      "common": 0.6880158468141301,
+      "frequent": 0.6725753355279818,
+      "small": 0.4566528151226269,
+      "medium": 0.8349767104228419,
+      "large": 0.9526836894215738,
+      "proposals_per_gt_image": 99.7882,
+      "proposals_per_dataset_image": 99.7882
+    },
+    {
+      "method": "Production-Uniform-AMG",
+      "score_threshold": 0.7,
+      "proposal_count": 407929,
+      "overall": 0.6360317335017367,
+      "rare": 0.7607843137254902,
+      "common": 0.6619346318917134,
+      "frequent": 0.6337047353760445,
+      "small": 0.41489448382628535,
+      "medium": 0.7928135019055108,
+      "large": 0.9316310578426263,
+      "proposals_per_gt_image": 81.5858,
+      "proposals_per_dataset_image": 81.5858
+    },
+    {
+      "method": "Production-Uniform-AMG",
+      "score_threshold": 0.75,
+      "proposal_count": 357461,
+      "overall": 0.6093700663088096,
+      "rare": 0.7529411764705882,
+      "common": 0.6381644106965996,
+      "frequent": 0.6067569848906896,
+      "small": 0.3824248350036666,
+      "medium": 0.7673461980521444,
+      "large": 0.9177696717040125,
+      "proposals_per_gt_image": 71.4922,
+      "proposals_per_dataset_image": 71.4922
+    },
+    {
+      "method": "Production-Uniform-AMG",
+      "score_threshold": 0.8,
+      "proposal_count": 301179,
+      "overall": 0.570176823492264,
+      "rare": 0.7137254901960784,
+      "common": 0.6038296467481017,
+      "frequent": 0.5672533130750401,
+      "small": 0.33479996740813167,
+      "medium": 0.7293569657008045,
+      "large": 0.8980719124544033,
+      "proposals_per_gt_image": 60.2358,
+      "proposals_per_dataset_image": 60.2358
+    },
+    {
+      "method": "Production-Uniform-AMG",
+      "score_threshold": 0.85,
+      "proposal_count": 234284,
+      "overall": 0.5068676981370382,
+      "rare": 0.6470588235294118,
+      "common": 0.5371409706173654,
+      "frequent": 0.5041782729805014,
+      "small": 0.2595534914038947,
+      "medium": 0.6666263383945314,
+      "large": 0.8643043251693591,
+      "proposals_per_gt_image": 46.8568,
+      "proposals_per_dataset_image": 46.8568
+    },
+    {
+      "method": "Production-Uniform-AMG",
+      "score_threshold": 0.9,
+      "proposal_count": 153269,
+      "overall": 0.3970832017682349,
+      "rare": 0.5098039215686274,
+      "common": 0.41399801914823375,
+      "frequent": 0.3953954587659323,
+      "small": 0.1451152937342133,
+      "medium": 0.537293569657008,
+      "large": 0.8001042209484106,
+      "proposals_per_gt_image": 30.6538,
+      "proposals_per_dataset_image": 30.6538
+    }
+  ],
+  "diagnostics": {
+    "Production-Uniform-AMG": {
+      "loaded_proposal_count": 586207,
+      "proposal_count_on_selected_gt_images": 586207,
+      "proposal_count_outside_selected_gt_images": 0,
+      "loaded_proposal_image_count": 5000,
+      "proposal_image_count": 5000,
+      "gt_image_count": 5000,
+      "gt_count": 50672,
+      "gt_with_any_iou_match": 35539,
+      "gt_without_any_iou_match": 15133,
+      "gt_frequency_counts": {
+        "r": 255,
+        "c": 3029,
+        "f": 47388
+      },
+      "gt_size_counts": {
+        "small": 24546,
+        "medium": 16531,
+        "large": 9595
+      },
+      "size_area_source": "bbox",
+      "proposal_count_scope": "loaded",
+      "source_files": [
+        "/home/ljm/Documents/Codex/remote/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/production_uniform_amg_5000_v1/production_uniform_amg_5000_v1_Production-Uniform-AMG_part00000_custom_amg.jsonl"
+      ]
+    }
+  }
+}

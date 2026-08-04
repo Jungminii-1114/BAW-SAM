@@ -9125,3 +9125,288 @@ SAM evaluation/phase22_wavelet_necessity/frontend_diagnostic_50img_v1/
 ├── phase22_frontend_candidate_flow.png
 └── phase22_component_cap_profile.png
 ```
+
+---
+
+## Phase 23A — 사수 Minival Production Baseline 재현 및 Prompt-Budget Curve 1차 검증
+
+### 1. 이 실험에서 확인하려는 질문
+
+기존 Phase 17~22의 official LVIS AP/AR 실험은 최종 open-ended detection 성능을 평가했다.
+그러나 사수가 요구한 기준은 VLM category prediction 이전의 **class-agnostic SAM proposal
+recall**이며, 핵심 비교 단위도 AP가 아니라 proposal 수였다. 따라서 다음 질문을 별도로
+검증했다.
+
+1. 사수가 제시한 Production-Uniform-AMG 기준값을 같은 minival protocol로 재현할 수 있는가?
+2. 동일한 point-prompt budget에서 DenseGrid, Uniform, WGSM 중 어느 방법이 더 많은 GT box를
+   회수하는가?
+3. budget을 128에서 4,096까지 늘렸을 때 recall 증가율과 한계효용이 어떻게 달라지는가?
+4. WGSM이 절대 proposal 수를 단순히 늘려 이기는 것이 아니라, 같은 prompt/proposal 비용에서
+   Uniform보다 효율적인가?
+
+이 단계에서는 proposal 생성기의 순수 효과를 보기 위해 WGSM Postprocessor와 VLM/CLIP-LVIS
+mapping을 사용하지 않았다.
+
+### 2. 평가 정의와 동결 조건
+
+GT box \(g\)에 대해 score threshold \(t\) 이상인 proposal 중 하나라도 bbox IoU 0.50 이상이면
+해당 GT를 회수한 것으로 정의했다.
+
+$$
+\operatorname{Recall}(t)
+=
+\frac{1}{|G|}
+\sum_{g\in G}
+\mathbf{1}\!\left[
+\max_{p:\,s_p\ge t}\operatorname{IoU}_{bbox}(p,g)\ge 0.50
+\right]
+$$
+
+| 항목 | 설정 |
+|---|---|
+| 데이터 | LVIS minival annotation, COCO val2017 image 5,000장 |
+| GT box | 50,672개 |
+| SAM checkpoint | `sam2.1_l.pt` |
+| IoU | class-agnostic bbox IoU ≥ 0.50 |
+| score sweep | 0.50, 0.60, 0.70, 0.75, 0.80, 0.85, 0.90 |
+| Production grid | `points_stride=64`, 이미지당 4,096 points |
+| SAM batch | `points_batch_size=64` |
+| crop | `crop_n_layers=0` |
+| SAM filters | `pred_iou_thresh=0.50`, `stability_thresh=0.75` |
+| generator NMS | `gen_nms_thresh=0.70` |
+| WGSM Postprocessor | 미적용 |
+| VLM/CLIP mapping | 미적용 |
+
+여기서 score threshold는 저장된 SAM proposal score를 sweep하는 평가 threshold다. Production
+생성 단계의 `pred_iou_thresh=0.50`보다 낮은 proposal은 애초에 저장되지 않으므로 0.50이
+가장 포괄적인 operating point다.
+
+### 3. Production-Uniform-AMG 5,000장 재현 결과
+
+#### 3.1 실행 무결성
+
+- 입력 이미지: **5,000/5,000 완료**
+- 입력 point: **20,480,000개** = 5,000 × 4,096
+- 출력 proposal: **586,207개**
+- proposal image ID: **5,000개 unique, duplicate image record 0개**
+- proposal/image: **117.24개**
+- 누적 SAM 시간: **41,624.70초**, 이미지당 약 **8.32초**
+- monitor wall-clock: 2026-08-03 16:28:45 ~ 2026-08-04 03:56:10 KST,
+  약 **11시간 27분**
+- evaluator 종료 코드: **0**
+
+즉 사수 자료의 핵심 proposal count인 586,207개를 정확히 재현했다. checkpoint와 생성
+하이퍼파라미터뿐 아니라 전체 image/proposal cardinality까지 일치하므로, 이후 차이는 protocol
+불일치가 아니라 point selection 또는 후속 실험 조건의 차이로 해석할 수 있다.
+
+#### 3.2 사수 protocol과 동일한 bbox-area size bucket 결과
+
+| SAM score threshold | Proposals | Overall | Small | Medium | Large |
+|---:|---:|---:|---:|---:|---:|
+| **0.50** | **586,207** | **70.14%** | **48.64%** | **86.72%** | **96.55%** |
+| 0.60 | 498,941 | 67.40% | 45.67% | 83.50% | 95.27% |
+| 0.70 | 407,929 | 63.60% | 41.49% | 79.28% | 93.16% |
+| 0.75 | 357,461 | 60.94% | 38.24% | 76.73% | 91.78% |
+| 0.80 | 301,179 | 57.02% | 33.48% | 72.94% | 89.81% |
+| 0.85 | 234,284 | 50.69% | 25.96% | 66.66% | 86.43% |
+| 0.90 | 153,269 | 39.71% | 14.51% | 53.73% | 80.01% |
+
+**가장 중요한 재현 결과는 t=0.50에서 Overall 70.14%, Small 48.64%, Medium 86.72%,
+Large 96.55%가 사수 표와 소수점까지 완전히 일치했다는 점이다.** 따라서 Production baseline
+재현은 PASS로 판정한다.
+
+![Production Uniform AMG bbox-area recall curve](<SAM evaluation/minival_proposal_protocol/production_uniform_amg_5000_v1/recall_bbox_area/minival_proposal_recall_curve.png>)
+
+#### 3.3 annotation area와 bbox area를 섞으면 안 되는 이유
+
+같은 proposal과 같은 bbox IoU hit를 사용해도 size bucket의 area source를 LVIS segmentation
+annotation area로 두면 t=0.50에서 다음 값이 나온다.
+
+| Area source | Overall | Small | Medium | Large |
+|---|---:|---:|---:|---:|
+| GT bbox area — 사수 protocol | 70.14% | **48.64%** | 86.72% | 96.55% |
+| GT annotation area — LVIS/COCO 일반 size 분석 | 70.14% | **54.57%** | 92.32% | 97.92% |
+
+Overall은 모든 GT를 합치므로 동일하지만, 각 GT가 small/medium/large 중 어느 bucket에 들어가는지가
+달라 size recall은 바뀐다. 이는 모델 성능 변화가 아니라 **평가 bucket 정의 변화**다. 따라서
+사수 보고용 headline은 반드시 `--size-area-source bbox` 결과를 사용하고, annotation-area 결과는
+보조 진단으로만 보존한다.
+
+### 4. Minival 50장 prompt-budget curve v1
+
+Production 전체 재현 뒤 동일한 50장과 동일한 SAM 설정에서 point budget을
+128/256/512/1,024/4,096로 바꾸고 다음 세 방법을 비교했다.
+
+- `DenseGrid`: budget 크기에 맞춘 결정론적 dense grid
+- `Uniform`: 기존 UniformOnly query allocation
+- `WGSM`: `Hybrid-M32-raw-u0.75`, 즉 75% uniform + 25% weighted, M=32 고정
+
+#### 4.1 v1의 t=0.50 결과
+
+아래 값은 최초 실행에서 얻은 결과이며 **DenseGrid wiring 오류와 B4096 실패가 있으므로 최종
+성능표가 아니라 디버깅 checkpoint**다.
+
+| Budget | Method | Proposals | Overall | Small | Medium | Large |
+|---:|---|---:|---:|---:|---:|---:|
+| 128 | Uniform | 1,624 | 30.49% | 8.42% | 65.75% | 97.92% |
+| 128 | WGSM | 1,692 | **30.84%** | 8.42% | **66.44%** | **100.00%** |
+| 256 | Uniform | 2,464 | **42.16%** | **19.21%** | **82.88%** | 100.00% |
+| 256 | WGSM | 2,400 | 38.85% | 16.58% | 76.71% | 100.00% |
+| 512 | Uniform | 3,306 | **51.92%** | **31.58%** | **89.04%** | 100.00% |
+| 512 | WGSM | 3,282 | 49.65% | 28.42% | 88.36% | 100.00% |
+| 1,024 | Uniform | 4,324 | **59.58%** | **42.63%** | 90.41% | 100.00% |
+| 1,024 | WGSM | 4,339 | 57.67% | 39.74% | 90.41% | 100.00% |
+
+WGSM은 B128에서 Overall +0.35%p, Medium +0.69%p의 작은 이득을 보였으나 B256부터
+Uniform보다 낮아졌다. 현재의 가장 설득력 있는 구조적 가설은 후보 부족이 아니라 **M=32
+고정으로 인해 budget 증가분이 같은 32개 region에 누적되는 것**이다.
+
+`uniform_fraction=0.75`이면 weighted budget은 \(0.25B\)다. 따라서 M=32 고정에서 활성
+region당 평균 weighted quota는 다음처럼 증가한다.
+
+$$
+\frac{0.25B}{32}
+=
+1, 2, 4, 8, 32
+\quad
+\text{for }B=128,256,512,1024,4096
+$$
+
+budget이 커질수록 새로운 region을 탐색하기보다 기존 32개 region 안에서 더 많은 H1/H2/H3
+후보를 선택하므로, 넓게 커버되는 Uniform보다 한계효용이 낮아질 수 있다. 이 가설은 M=32를
+바꾸지 않은 primary curve가 끝난 뒤 별도 M-scaled ablation으로 검증한다.
+
+### 5. v1에서 발견한 두 가지 구현 문제
+
+#### 5.1 DenseGrid가 실제 DenseGrid가 아니었던 문제
+
+v1에서 DenseGrid와 Uniform은 B128, B256, B512, B1024의 proposal count와 모든 recall 값이
+완전히 같았다. 이는 우연한 동률이 아니라 `generate_minival_guided_amg_proposals.py`가
+DenseGrid variant도 `allocate_queries()`로 보내 Uniform과 같은 좌표를 생성한 wiring 오류였다.
+
+따라서 v1의 DenseGrid 행은 **무효**이며 논문/발표 비교표에 사용할 수 없다. Uniform과 WGSM
+행은 각각 해당 경로로 생성됐지만, 전체 curve는 수정된 코드로 깨끗하게 재생성한다.
+
+#### 5.2 B4096 exact-budget invariant 실패
+
+v1 B4096은 첫 이미지에서 세 방법 모두 4,096 points로 SAM 실행을 완료한 뒤 두 번째 대상
+`image_id=37777`에서 다음 오류로 종료됐다.
+
+```text
+RuntimeError: Budget invariant failed for DenseGrid-128/37777:
+expected 4096, got 3321
+```
+
+원인은 DenseGrid가 잘못 Budget Controller 경로를 타는 문제와, 고밀도 uniform 후보를 global
+dedup한 뒤 4,096개를 끝까지 채우지 못하는 문제의 결합이었다. 실패 결과는 삭제하지 않고
+`BUDGET_CURVE_FAILED.txt` 및 1장 partial summary로 보존했다. 이 실패는 성능 결과가 아니라
+고예산 입력 계약을 강화하게 만든 회귀 테스트 사례다.
+
+### 6. 수정 사항과 corrected v2 조기 검증
+
+다음 수정 후 결과 폴더를 `minival50_prompt_budget_curve_v2_corrected`로 분리해 처음부터 다시
+실행했다.
+
+1. DenseGrid variant는 `build_dense_grid_queries()`로 직접 분기한다.
+2. B4096 규모의 uniform branch는 target-sized cell-centre grid와 spatial hash dedup을 사용한다.
+3. weighted query는 quality 순서를, uniform query는 FPS/grid 순서를 global dedup까지 보존한다.
+4. 정상 leftover backfill 이후에도 부족할 때만 거리 제약을 완화하는 exact-budget fallback을
+   사용하고 `exact_budget_fallback_count`로 기록한다.
+5. 최종 `points.shape[0] == total_budget` 하드 invariant는 제거하지 않는다. fallback까지 실패하면
+   조용히 불완전 결과를 저장하지 않고 즉시 중단하는 최종 계약 검사로 유지한다.
+
+#### 6.1 corrected v2 완료분 — 2026-08-04 08:56 KST snapshot
+
+| Budget | Method | Proposals | Overall | Small | Medium | Large |
+|---:|---|---:|---:|---:|---:|---:|
+| 128 | DenseGrid | 1,539 | 28.05% | 7.37% | 58.22% | **100.00%** |
+| 128 | Uniform | 1,624 | 30.49% | **8.42%** | 65.75% | 97.92% |
+| 128 | WGSM | 1,692 | **30.84%** | **8.42%** | **66.44%** | **100.00%** |
+| 256 | DenseGrid | 2,295 | **42.51%** | **19.74%** | **82.88%** | 100.00% |
+| 256 | Uniform | 2,464 | 42.16% | 19.21% | **82.88%** | 100.00% |
+| 256 | WGSM | 2,400 | 38.85% | 16.58% | 76.71% | 100.00% |
+
+DenseGrid와 Uniform 결과가 분리됐으므로 routing fix는 실제 output level에서도 확인됐다.
+B128에서는 WGSM이 Uniform보다 proposal을 68개 더 사용하면서 Overall +0.35%p이고 small은
+동률이다. B256에서는 DenseGrid가 Uniform보다 proposal을 169개 적게 사용하면서 Overall
++0.35%p, Small +0.53%p로 약간 앞선다. 반면 WGSM은 B256에서 Uniform 대비 Overall -3.31%p,
+Small -2.63%p다.
+
+이 표본은 50장/574 GT의 pilot이며 B512 이상 corrected 결과가 아직 완료되지 않은 snapshot이다.
+따라서 “DenseGrid가 최종 승자” 또는 “WGSM이 실패했다”는 결론을 내리지 않는다. 현재 확정할
+수 있는 것은 다음 두 가지뿐이다.
+
+1. corrected DenseGrid branch가 Uniform과 다른 실제 grid를 생성한다.
+2. M=32 고정 WGSM은 B128의 작은 이득을 B256에서 유지하지 못하며, budget 증가분의 region
+   집중 가설을 계속 조사할 필요가 있다.
+
+![Corrected B128 recall curve](<SAM evaluation/minival_proposal_protocol/minival50_prompt_budget_curve_v2_corrected/B128/recall/minival_proposal_recall_curve.png>)
+
+### 7. B4096 worst-case 검증 원칙
+
+전체 corrected curve의 B4096에 들어가기 전에 raw image area가 아니라
+`border_margin_px=8` 적용 후 usable area가 가장 작은 이미지를 우선 검사한다.
+
+| 우선순위 | Image ID | 원본 크기 | Usable 크기 | Usable pixels |
+|---:|---:|---:|---:|---:|
+| 1 | 149770 | 200×145 | 184×129 | 23,736 |
+| 2 | 456394 | 220×176 | 204×160 | 32,640 |
+| regression | 37777 | 352×230 | 336×214 | 71,904 |
+
+4,096 points를 23,736 usable pixel에 배치하면 point당 약 5.8 pixel뿐이다. 따라서 3px global
+dedup을 끝까지 유지하지 못해 exact-budget fallback이 일부 발동할 수 있다. fallback 발생은
+자동 실패로 간주하지 않지만 다음을 반드시 같이 보고한다.
+
+- query count = 4,096
+- 모든 좌표 unique 및 in-bounds
+- `final_shortfall=0`
+- `exact_budget_fallback_count`
+- Uniform과 WGSM의 fallback 비율
+- 실제 SAM proposal 생성 완료 여부
+
+### 8. 다음 실행과 primary/diagnostic 구분
+
+1. 현재 corrected v2의 M=32 고정 B128~B4096 실행을 primary curve로 끝까지 보존한다.
+2. B4096은 최소 usable-area 2장과 과거 실패 이미지 37777을 regression case로 확인한다.
+3. primary curve가 완료되면 동일 50장과 budget에서 `M(B)=weighted_budget/2=B/8`을 별도
+   diagnostic ablation으로 실행한다.
+4. M-scaled 결과가 좋아도 primary 기본값을 대체하지 않는다. 이는 결과를 보고 M을 튜닝한
+   것이 아니라 M=32 집중 메커니즘을 검증하는 사후 진단으로 표시한다.
+5. 최종 보고는 prompt budget뿐 아니라 실제 threshold별 proposal count를 x축으로 사용한
+   recall-vs-proposal-count curve를 함께 제시한다.
+
+M-scaled 진단의 사전 지정 값은 다음과 같다.
+
+| Total budget | Weighted budget | Primary M | Diagnostic M(B) |
+|---:|---:|---:|---:|
+| 128 | 32 | 32 | 16 |
+| 256 | 64 | 32 | 32 |
+| 512 | 128 | 32 | 64 |
+| 1,024 | 256 | 32 | 128 |
+| 4,096 | 1,024 | 32 | 512 |
+
+실제 region 수가 요청 M보다 적을 수 있으므로 `max_active_regions`와 `actual_active_regions`를
+구분해 저장한다.
+
+### 9. 결과물
+
+```text
+WGSM/evaluate_minival_proposal_recall.py
+WGSM/generate_minival_guided_amg_proposals.py
+WGSM/budget_controller.py
+WGSM/rerun_minival50_prompt_budget_curve_corrected.sh
+
+SAM evaluation/minival_proposal_protocol/
+├── production_uniform_amg_5000_v1/
+│   ├── production_uniform_amg_5000_v1_part00000_custom_amg.summary.json
+│   ├── recall/                 # annotation-area 보조 결과
+│   └── recall_bbox_area/       # 사수 protocol 재현 결과
+├── minival50_prompt_budget_curve_v1/
+│   ├── B128, B256, B512, B1024/
+│   ├── B4096/                 # 1장 partial + invariant failure
+│   └── BUDGET_CURVE_FAILED.txt
+└── minival50_prompt_budget_curve_v2_corrected/
+    ├── B128/
+    ├── B256/
+    └── B512~B4096/            # 기록 시점 진행 중
+```

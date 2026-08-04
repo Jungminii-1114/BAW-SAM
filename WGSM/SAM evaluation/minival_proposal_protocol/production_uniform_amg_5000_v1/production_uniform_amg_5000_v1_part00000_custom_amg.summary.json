@@ -1,0 +1,27 @@
+{
+  "gt": "/mnt/nvme1/Jungmin/data/annotations/lvis_v1_minival.json",
+  "image_dir": "/mnt/nvme1/Jungmin/data/val2017",
+  "checkpoint": "/mnt/nvme1/Jungmin/sam2.1_l.pt",
+  "mode": "custom_amg",
+  "run_name": "production_uniform_amg_5000_v1",
+  "start_index": 0,
+  "selected_image_count": 5000,
+  "variants": {
+    "Production-Uniform-AMG": {
+      "output": "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/production_uniform_amg_5000_v1/production_uniform_amg_5000_v1_Production-Uniform-AMG_part00000_custom_amg.jsonl",
+      "completed_images": 5000,
+      "input_points": 20480000,
+      "output_proposals": 586207,
+      "sam_seconds": 41624.69818663597
+    }
+  },
+  "sam_internal_settings": {
+    "production_points_stride": 64,
+    "points_batch_size": 64,
+    "crop_n_layers": 0,
+    "pred_iou_thresh": 0.5,
+    "stability_thresh": 0.75,
+    "gen_nms_thresh": 0.7
+  },
+  "wgsm_postprocess_applied": false
+}
