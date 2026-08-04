@@ -9658,3 +9658,201 @@ SAM evaluation/minival_proposal_protocol/
 
 대용량 raw JSONL은 재현을 위해 로컬에 보존하되 Git에는 올리지 않는다. Git에는 실행 코드,
 완료 마커, summary, compact CSV/JSON, 비교 curve와 본 문서만 포함한다.
+
+---
+
+## Phase 23C — Minival 500장 확장과 mid-budget adaptive-M 진단
+
+### 1. 확인하려는 질문
+
+이번 단계는 서로 다른 두 질문을 분리해 검증했다.
+
+1. **50장 pilot의 B4096 결과가 500장에서도 유지되는가?** 50장에서는
+   `Hybrid-M32-raw-u0.75`가 Uniform보다 높았지만 DenseGrid보다 낮았다. 표본을 10배 늘려
+   Production-AMG와 직접 비교해 이 경향의 안정성을 확인했다.
+2. **B512/B1024에서 WGSM이 Uniform보다 낮았던 원인이 M=32의 active-region 집중인가?**
+   B4096/M512는 원래 WGSM이 Uniform을 이기던 지점에서 실행되어 원인 진단력이 약했다.
+   따라서 실제 격차가 있던 B512와 B1024에서
+
+   $$
+   M(B)=\frac{\text{weighted budget}}{2}=\frac{0.25B}{2}=\frac{B}{8}
+   $$
+
+   을 적용해 각각 M=64, M=128을 진단 설정으로 실행했다.
+
+M=32는 사전 고정된 primary 결과로 유지하고, M-scaled는 결과를 개선하기 위한 새 기본값이 아니라
+**mid-budget regression의 원인을 확인하기 위한 진단 ablation**으로만 취급한다.
+
+### 2. Minival 500장 평가 집합 정합성 복구
+
+proposal 생성은 로컬 COCO val2017 manifest에서 500장을 정상 완료했지만, 그중 14장은 official
+LVIS minival 4,809-image GT universe에 없었다. 이는 생성 실패가 아니라 서로 다른 image universe를
+혼합한 평가 선택 오류다.
+
+- 생성 완료: 500/500 이미지, 2,048,000 point prompt
+- WGSM raw proposal: 53,403개
+- official GT에 존재하는 paired image: 486장
+- paired GT bbox: 5,257개
+- official GT 밖 이미지: 14장
+
+평가기는 기본적으로 이 불일치를 hard error로 유지하되,
+`--selection-missing-gt-policy drop`을 명시했을 때만 교집합 평가를 허용하도록 보강했다. 최종 비교는
+양쪽 방법 모두 동일한 official 486장만 사용했고, 500장 생성 결과 자체는 삭제하지 않았다.
+
+### 3. Minival 500장 B4096 결과
+
+조건은 bbox-area size bucket, class-agnostic bbox IoU≥0.50, SAM score≥0.50이며 VLM, CLIP,
+WGSM postprocess는 사용하지 않았다.
+
+| Method | Paired proposals | Proposals/image | Overall | Small | Medium | Large |
+|---|---:|---:|---:|---:|---:|---:|
+| **Production-AMG** | **53,930** | 110.97 | **65.02%** | **40.67%** | **84.50%** | **95.08%** |
+| WGSM-M32-B4096 | 52,133 | 107.27 | 64.07% | 39.54% | 83.49% | 94.68% |
+
+WGSM은 동일 486장에서 Production보다 proposal을 1,797개 적게 사용했지만 다음 차이를 보였다.
+
+- Overall: −0.95%p
+- Small: −1.13%p
+- Medium: −1.01%p
+- Large: −0.40%p
+
+따라서 **고정 score threshold 0.50의 500장 결과에서는 Production-AMG가 우세**하다. 다만 proposal
+수가 3.33% 적기 때문에 이 표만으로 proposal efficiency까지 단정하지 않는다. 정확한 동일 proposal
+수 또는 Recall-vs-count 곡선이 별도로 필요하다.
+
+Production 원본은 전체 5,000장/586,207 proposal이며, 위 53,930개는 그중 동일 486장에 해당하는
+proposal만 집계한 값이다. WGSM의 500장 전체 생성 proposal은 53,403개이고, official 486장에 속한
+것은 52,133개다. 이 세 숫자를 혼동하지 않는다.
+
+![Minival 500 B4096 recall curve](<SAM evaluation/minival_proposal_protocol/minival500_b4096_m32_v1/recall_bbox_area/minival_proposal_recall_curve.png>)
+
+### 4. M-scaled 실행 계약
+
+두 진단 모두 기존 primary와 동일한 50장/574 GT, frozen SAM 및 evaluator 설정을 사용했다.
+
+| Budget | Primary | Diagnostic | Weighted / Uniform | 실제 active regions | Query 계약 |
+|---:|---:|---:|---:|---:|---|
+| 512 | M=32 | **M=64** | 128 / 384 | 64/64, 모든 이미지 | 512 unique, OOB 0, shortfall 0 |
+| 1,024 | M=32 | **M=128** | 256 / 768 | 128/128, 모든 이미지 | 1,024 unique, OOB 0, shortfall 0 |
+
+- B512/M64: positive-quota region 64, weighted quota 합 128, exact fallback 0
+- B1024/M128: positive-quota region 128, weighted quota 합 256, exact fallback 0
+- quota는 양쪽 모두 대부분 region당 2개였으며, 의도한 “평균 2 weighted query/region” 구조가
+  실제로 구현됐다.
+
+예약 스크립트가 한 차례 중복 기동되어 B512는 85행, B1024는 100행이 기록됐다. image ID별 중복
+payload를 비교한 결과 `sam_sec`를 제외한 query, proposal, bbox, score, diagnostic이 완전히 동일했다.
+따라서 임의 선택으로 덮지 않고, 과학적 payload가 같은 경우에만 첫 record를 유지하는 검증형
+dedup으로 정확히 50행을 복구했다. 이 운영 오류는 결과값을 바꾸지 않았으며 raw 파일과 복구 로그는
+로컬에만 보존한다.
+
+### 5. Score threshold 0.50 결과
+
+#### B512
+
+| Method | Proposals | Overall | Small | Medium | Large |
+|---|---:|---:|---:|---:|---:|
+| **Uniform-B512** | 3,306 | **51.92%** | **28.05%** | 77.84% | 96.20% |
+| WGSM-M32-B512 | 3,282 | 49.65% | 23.78% | **78.44%** | 96.20% |
+| WGSM-M64-B512 | 3,336 | 49.48% | 24.39% | 76.05% | **97.47%** |
+
+M64는 M32 대비 Small +0.61%p와 Large +1.27%p를 얻었지만 Overall −0.17%p, Medium
+−2.40%p였다. Uniform보다 proposal을 30개 더 쓰면서 Overall −2.44%p, Small −3.66%p이므로,
+**B512 regression은 active-region 수를 64로 늘리는 것만으로 해결되지 않았다.**
+
+#### B1024
+
+| Method | Proposals | Overall | Small | Medium | Large |
+|---|---:|---:|---:|---:|---:|
+| **Uniform-B1024** | 4,324 | **59.58%** | **38.72%** | 83.23% | 96.20% |
+| WGSM-M32-B1024 | 4,339 | 57.67% | 35.06% | 83.83% | 96.20% |
+| WGSM-M128-B1024 | 4,407 | 58.89% | 36.59% | **85.03%** | 96.20% |
+
+M128은 M32 대비 Overall +1.22%p, Small +1.52%p, Medium +1.20%p를 회복했다. M32와
+Uniform의 Overall 격차 1.92%p 중 약 64%, Small 격차 3.66%p 중 약 42%를 회복했고 Medium은
+Uniform보다 +1.80%p 높았다. 그러나 더 많은 proposal을 사용하고도 Overall과 Small은 Uniform에
+각각 −0.70%p, −2.13%p로 남았다.
+
+따라서 **active-region 집중은 B1024 regression의 일부 원인이지만 유일한 원인은 아니다.**
+
+### 6. 동일 proposal 수 비교 — 최종 효율 판정
+
+동일 score threshold에서는 방법별 proposal 수가 다르므로, 각 방법에서 score≥0.50 proposal을
+전역 score 내림차순으로 정렬하고 같은 K만 남기는 deterministic global Top-K 비교를 추가했다.
+동점은 `(score desc, image_id, source order)`로 고정했다.
+
+#### B512, 공통 K=3,282
+
+| Method | Overall | Small | Medium | Large |
+|---|---:|---:|---:|---:|
+| **Uniform-B512** | **51.92%** | **28.05%** | 77.84% | 96.20% |
+| WGSM-M32-B512 | 49.65% | 23.78% | **78.44%** | 96.20% |
+| WGSM-M64-B512 | 49.30% | 24.39% | 75.45% | **97.47%** |
+
+K=1,000~3,282 전 구간에서 Uniform이 Overall과 Small의 최상위였다. M64는 M32보다 일부
+Small/Large hit를 바꾸지만 B512의 proposal-efficiency 문제를 해결하지 못했다.
+
+#### B1024
+
+| K | Uniform Overall / Small | M32 Overall / Small | M128 Overall / Small | 해석 |
+|---:|---:|---:|---:|---|
+| 1,000 | 29.79 / 7.62 | 28.75 / 7.01 | 29.09 / 7.62 | Uniform 근소 우세 |
+| **2,000** | 43.90 / 20.12 | 44.08 / 21.34 | **45.64 / 23.17** | **M128 우세** |
+| 3,000 | 53.66 / 32.32 | 52.44 / 31.10 | 53.66 / **32.62** | Overall 동률, M128 Small +0.30%p |
+| 4,000 | **58.71 / 37.80** | 57.14 / 34.76 | 57.67 / 35.67 | Uniform 재역전 |
+| 4,324 | **59.58 / 38.72** | 57.67 / 35.06 | 58.54 / 36.28 | Uniform 우세 |
+
+가장 중요한 새 결과는 K=2,000이다. M128은 동일 proposal 수에서 Uniform보다 Overall
+**+1.74%p**, Small **+3.05%p** 높았다. 따라서 M128의 이득은 단순히 proposal을 더 많이 만든
+결과가 아니며, **중간 score 구간까지는 유효 proposal을 더 앞쪽에 배치하는 ranking/selection
+효율 개선**이 존재한다.
+
+그러나 K가 4,000 이상이면 Uniform이 다시 앞선다. 즉 M128은 전체 recall ceiling을 높인 것이
+아니라, 제한된 downstream proposal budget에서 더 유용한 후보가 일찍 나오도록 score 분포를
+재배치한 것으로 해석한다.
+
+![B512 matched-count recall](<SAM evaluation/minival_proposal_protocol/minival50_midbudget_mscaled_diagnostic_v1/B512/matched_count_bbox_area/minival_proposal_recall_at_matched_count.png>)
+
+![B1024 matched-count recall](<SAM evaluation/minival_proposal_protocol/minival50_midbudget_mscaled_diagnostic_v1/B1024/matched_count_bbox_area/minival_proposal_recall_at_matched_count.png>)
+
+### 7. 결론과 다음 실험 결정
+
+1. 500장 B4096 headline에서는 Production-AMG가 WGSM-M32보다 Overall/Small 모두 약 1%p 높다.
+2. B512에서는 M64 확장이 실패했으므로 고정 M 집중만으로 regression을 설명할 수 없다.
+3. B1024에서는 M128이 M32 손실의 상당 부분을 회복한다. active-region 집중은 부분 원인이다.
+4. 동일 K=2,000에서는 M128이 Uniform보다 Overall +1.74%p, Small +3.05%p 높다. 이는
+   proposal-limited operating point에서 유효한 효율 신호다.
+5. 높은 K에서는 Uniform이 재역전하므로, 다음 알고리즘 개선은 M을 계속 키우기보다
+   **weighted candidate admission/score calibration**으로 후반부의 낮은 품질 후보가 uniform
+   coverage를 대체하지 않도록 하는 방향이 적절하다.
+
+가장 우선할 후속 실험은 새 GPU 추론이 아니라 기존 50장 결과에서 K=2,000의
+Uniform-only/WGSM-only GT를 query provenance와 조인하는 분석이다. 그 결과로 weighted 후보의
+어떤 stage/region 특성이 실제 Small hit 증가와 high-K 손실을 만드는지 확정한 뒤 admission rule을
+사전 정의한다. 전체 4,809장/5,000장 실행은 이 규칙을 동결한 이후 최종 검증으로 남긴다.
+
+### 8. 결과물
+
+```text
+WGSM/evaluate_minival_proposal_recall.py
+WGSM/evaluate_minival_proposal_recall_at_count.py
+WGSM/evaluate_budget_controller_with_sam.py
+WGSM/queue_midbudget_mscaled_after_minival500.sh
+WGSM/recover_minival500_evaluation_and_resume_queue.sh
+
+SAM evaluation/minival_proposal_protocol/
+├── minival500_b4096_m32_v1/
+│   ├── minival500_b4096_m32_v1_part00000_custom_amg.summary.json
+│   ├── recall_bbox_area/
+│   └── MINIVAL500_M32_COMPLETE.txt
+└── minival50_midbudget_mscaled_diagnostic_v1/
+    ├── B512/allocation_diagnostics.json
+    ├── B512/comparison_bbox_area/
+    ├── B512/matched_count_bbox_area/
+    ├── B1024/allocation_diagnostics.json
+    ├── B1024/comparison_bbox_area/
+    ├── B1024/matched_count_bbox_area/
+    └── MIDBUDGET_MSCALED_COMPLETE.json
+```
+
+대용량 proposal JSONL과 queue/recovery 로그는 재현용으로 로컬에만 보존하고 Git에는 포함하지 않는다.

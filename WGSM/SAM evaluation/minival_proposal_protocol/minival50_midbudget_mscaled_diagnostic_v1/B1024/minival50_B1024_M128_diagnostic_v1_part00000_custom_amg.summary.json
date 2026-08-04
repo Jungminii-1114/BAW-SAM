@@ -1,0 +1,27 @@
+{
+  "gt": "/mnt/nvme1/Jungmin/data/annotations/lvis_v1_minival.json",
+  "image_dir": "/mnt/nvme1/Jungmin/data/val2017",
+  "checkpoint": "/mnt/nvme1/Jungmin/sam2.1_l.pt",
+  "mode": "custom_amg",
+  "run_name": "minival50_B1024_M128_diagnostic_v1",
+  "start_index": 0,
+  "selected_image_count": 50,
+  "variants": {
+    "Hybrid-M128-raw-u0.75": {
+      "output": "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival50_midbudget_mscaled_diagnostic_v1/B1024/minival50_B1024_M128_diagnostic_v1_Hybrid-M128-raw-u0.75_part00000_custom_amg.jsonl",
+      "completed_images": 50,
+      "input_points": 51200,
+      "output_proposals": 4407,
+      "sam_seconds": 222.84114861488342
+    }
+  },
+  "sam_internal_settings": {
+    "production_points_stride": 64,
+    "points_batch_size": 64,
+    "crop_n_layers": 0,
+    "pred_iou_thresh": 0.5,
+    "stability_thresh": 0.75,
+    "gen_nms_thresh": 0.7
+  },
+  "wgsm_postprocess_applied": false
+}

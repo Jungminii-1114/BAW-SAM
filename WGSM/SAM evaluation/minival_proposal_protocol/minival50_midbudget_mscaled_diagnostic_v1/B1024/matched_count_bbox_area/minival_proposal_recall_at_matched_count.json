@@ -1,0 +1,255 @@
+{
+  "protocol": "global deterministic top-K after SAM score floor",
+  "gt": "/home/ljm/Documents/Codex/remote/Jungmin/data/annotations/lvis_v1_minival.json",
+  "selection": "/home/ljm/Documents/Codex/remote/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival50_prompt_budget_curve_v2_corrected/B1024/minival50_prompt_budget_curve_v2_corrected_B1024_UniformOnly-128_part00000_custom_amg.jsonl",
+  "selected_images": 50,
+  "selected_gt": 574,
+  "score_floor": 0.5,
+  "iou_threshold": 0.5,
+  "size_area_source": "bbox",
+  "proposal_counts": [
+    1000,
+    2000,
+    3000,
+    4000,
+    4324
+  ],
+  "results": [
+    {
+      "method": "Uniform-B1024",
+      "proposal_count": 1000,
+      "proposals_per_image": 20.0,
+      "kth_score": 0.9203931093215942,
+      "overall": 0.2979094076655052,
+      "rare": 0.3,
+      "common": 0.2833333333333333,
+      "frequent": 0.2996031746031746,
+      "small": 0.07621951219512195,
+      "medium": 0.49101796407185627,
+      "large": 0.810126582278481,
+      "hit_count": 171
+    },
+    {
+      "method": "Uniform-B1024",
+      "proposal_count": 2000,
+      "proposals_per_image": 40.0,
+      "kth_score": 0.8434990048408508,
+      "overall": 0.43902439024390244,
+      "rare": 0.7,
+      "common": 0.5166666666666667,
+      "frequent": 0.4246031746031746,
+      "small": 0.20121951219512196,
+      "medium": 0.6946107784431138,
+      "large": 0.8860759493670886,
+      "hit_count": 252
+    },
+    {
+      "method": "Uniform-B1024",
+      "proposal_count": 3000,
+      "proposals_per_image": 60.0,
+      "kth_score": 0.7234448790550232,
+      "overall": 0.5365853658536586,
+      "rare": 0.8,
+      "common": 0.65,
+      "frequent": 0.5178571428571429,
+      "small": 0.3231707317073171,
+      "medium": 0.7664670658682635,
+      "large": 0.9367088607594937,
+      "hit_count": 308
+    },
+    {
+      "method": "Uniform-B1024",
+      "proposal_count": 4000,
+      "proposals_per_image": 80.0,
+      "kth_score": 0.5598278045654297,
+      "overall": 0.5871080139372822,
+      "rare": 0.9,
+      "common": 0.7,
+      "frequent": 0.5674603174603174,
+      "small": 0.3780487804878049,
+      "medium": 0.8203592814371258,
+      "large": 0.9620253164556962,
+      "hit_count": 337
+    },
+    {
+      "method": "Uniform-B1024",
+      "proposal_count": 4324,
+      "proposals_per_image": 86.48,
+      "kth_score": 0.5000439286231995,
+      "overall": 0.5958188153310104,
+      "rare": 0.9,
+      "common": 0.7166666666666667,
+      "frequent": 0.5753968253968254,
+      "small": 0.3871951219512195,
+      "medium": 0.8323353293413174,
+      "large": 0.9620253164556962,
+      "hit_count": 342
+    },
+    {
+      "method": "WGSM-M32-B1024",
+      "proposal_count": 1000,
+      "proposals_per_image": 20.0,
+      "kth_score": 0.9201291799545288,
+      "overall": 0.2874564459930314,
+      "rare": 0.3,
+      "common": 0.26666666666666666,
+      "frequent": 0.2896825396825397,
+      "small": 0.0701219512195122,
+      "medium": 0.47305389221556887,
+      "large": 0.7974683544303798,
+      "hit_count": 165
+    },
+    {
+      "method": "WGSM-M32-B1024",
+      "proposal_count": 2000,
+      "proposals_per_image": 40.0,
+      "kth_score": 0.8421943187713623,
+      "overall": 0.44076655052264807,
+      "rare": 0.7,
+      "common": 0.4666666666666667,
+      "frequent": 0.43253968253968256,
+      "small": 0.21341463414634146,
+      "medium": 0.6706586826347305,
+      "large": 0.8987341772151899,
+      "hit_count": 253
+    },
+    {
+      "method": "WGSM-M32-B1024",
+      "proposal_count": 3000,
+      "proposals_per_image": 60.0,
+      "kth_score": 0.7204486727714539,
+      "overall": 0.524390243902439,
+      "rare": 0.8,
+      "common": 0.6666666666666666,
+      "frequent": 0.501984126984127,
+      "small": 0.31097560975609756,
+      "medium": 0.7485029940119761,
+      "large": 0.9367088607594937,
+      "hit_count": 301
+    },
+    {
+      "method": "WGSM-M32-B1024",
+      "proposal_count": 4000,
+      "proposals_per_image": 80.0,
+      "kth_score": 0.5607502460479736,
+      "overall": 0.5714285714285714,
+      "rare": 0.8,
+      "common": 0.7,
+      "frequent": 0.5515873015873016,
+      "small": 0.3475609756097561,
+      "medium": 0.8263473053892215,
+      "large": 0.9620253164556962,
+      "hit_count": 328
+    },
+    {
+      "method": "WGSM-M32-B1024",
+      "proposal_count": 4324,
+      "proposals_per_image": 86.48,
+      "kth_score": 0.5026358366012573,
+      "overall": 0.5766550522648084,
+      "rare": 0.8,
+      "common": 0.7,
+      "frequent": 0.5575396825396826,
+      "small": 0.35060975609756095,
+      "medium": 0.8383233532934131,
+      "large": 0.9620253164556962,
+      "hit_count": 331
+    },
+    {
+      "method": "WGSM-M128-B1024",
+      "proposal_count": 1000,
+      "proposals_per_image": 20.0,
+      "kth_score": 0.9203932881355286,
+      "overall": 0.29094076655052264,
+      "rare": 0.3,
+      "common": 0.25,
+      "frequent": 0.29563492063492064,
+      "small": 0.07621951219512195,
+      "medium": 0.47305389221556887,
+      "large": 0.7974683544303798,
+      "hit_count": 167
+    },
+    {
+      "method": "WGSM-M128-B1024",
+      "proposal_count": 2000,
+      "proposals_per_image": 40.0,
+      "kth_score": 0.8436887860298157,
+      "overall": 0.4564459930313589,
+      "rare": 0.8,
+      "common": 0.48333333333333334,
+      "frequent": 0.44642857142857145,
+      "small": 0.23170731707317074,
+      "medium": 0.688622754491018,
+      "large": 0.8987341772151899,
+      "hit_count": 262
+    },
+    {
+      "method": "WGSM-M128-B1024",
+      "proposal_count": 3000,
+      "proposals_per_image": 60.0,
+      "kth_score": 0.7218850255012512,
+      "overall": 0.5365853658536586,
+      "rare": 0.8,
+      "common": 0.65,
+      "frequent": 0.5178571428571429,
+      "small": 0.32621951219512196,
+      "medium": 0.7604790419161677,
+      "large": 0.9367088607594937,
+      "hit_count": 308
+    },
+    {
+      "method": "WGSM-M128-B1024",
+      "proposal_count": 4000,
+      "proposals_per_image": 80.0,
+      "kth_score": 0.5658870935440063,
+      "overall": 0.5766550522648084,
+      "rare": 0.8,
+      "common": 0.7,
+      "frequent": 0.5575396825396826,
+      "small": 0.3567073170731707,
+      "medium": 0.8263473053892215,
+      "large": 0.9620253164556962,
+      "hit_count": 331
+    },
+    {
+      "method": "WGSM-M128-B1024",
+      "proposal_count": 4324,
+      "proposals_per_image": 86.48,
+      "kth_score": 0.515648365020752,
+      "overall": 0.5853658536585366,
+      "rare": 0.8,
+      "common": 0.7166666666666667,
+      "frequent": 0.5654761904761905,
+      "small": 0.3628048780487805,
+      "medium": 0.844311377245509,
+      "large": 0.9620253164556962,
+      "hit_count": 336
+    }
+  ],
+  "diagnostics": {
+    "Uniform-B1024": {
+      "source_files": [
+        "/home/ljm/Documents/Codex/remote/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival50_prompt_budget_curve_v2_corrected/B1024/minival50_prompt_budget_curve_v2_corrected_B1024_UniformOnly-128_part00000_custom_amg.jsonl"
+      ],
+      "loaded_proposals": 4324,
+      "selected_proposals_at_score_floor": 4324,
+      "selected_proposal_images": 50
+    },
+    "WGSM-M32-B1024": {
+      "source_files": [
+        "/home/ljm/Documents/Codex/remote/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival50_prompt_budget_curve_v2_corrected/B1024/minival50_prompt_budget_curve_v2_corrected_B1024_Hybrid-M32-raw-u0.75_part00000_custom_amg.jsonl"
+      ],
+      "loaded_proposals": 4339,
+      "selected_proposals_at_score_floor": 4339,
+      "selected_proposal_images": 50
+    },
+    "WGSM-M128-B1024": {
+      "source_files": [
+        "/home/ljm/Documents/Codex/remote/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival50_midbudget_mscaled_diagnostic_v1/B1024/minival50_B1024_M128_diagnostic_v1_Hybrid-M128-raw-u0.75_dedup50.jsonl"
+      ],
+      "loaded_proposals": 4407,
+      "selected_proposals_at_score_floor": 4407,
+      "selected_proposal_images": 50
+    }
+  }
+}
