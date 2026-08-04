@@ -9164,7 +9164,8 @@ $$
 
 | 항목 | 설정 |
 |---|---|
-| 데이터 | LVIS minival annotation, COCO val2017 image 5,000장 |
+| generation image universe | 로컬 COCO val2017 manifest 5,000장 |
+| official recall universe | `/mnt/nvme1/Seher/Dataset/lvis/lvis_v1_minival.json`, 4,809장 |
 | GT box | 50,672개 |
 | SAM checkpoint | `sam2.1_l.pt` |
 | IoU | class-agnostic bbox IoU ≥ 0.50 |
@@ -9185,7 +9186,9 @@ $$
 
 #### 3.1 실행 무결성
 
-- 입력 이미지: **5,000/5,000 완료**
+- generation 입력 이미지: **5,000/5,000 완료**
+- official GT 평가 이미지: **4,809장**
+- local generation manifest에만 있고 official GT에는 없는 이미지: **191장**
 - 입력 point: **20,480,000개** = 5,000 × 4,096
 - 출력 proposal: **586,207개**
 - proposal image ID: **5,000개 unique, duplicate image record 0개**
@@ -9195,9 +9198,18 @@ $$
   약 **11시간 27분**
 - evaluator 종료 코드: **0**
 
-즉 사수 자료의 핵심 proposal count인 586,207개를 정확히 재현했다. checkpoint와 생성
+즉 사수 자료의 핵심 proposal count인 586,207개를 정확히 재현했다. proposal count는 local
+5,000장 generation universe 전체를 기준으로 하고, recall은 official GT가 존재하는 4,809장을
+기준으로 한다. checkpoint와 생성
 하이퍼파라미터뿐 아니라 전체 image/proposal cardinality까지 일치하므로, 이후 차이는 protocol
 불일치가 아니라 point selection 또는 후속 실험 조건의 차이로 해석할 수 있다.
+
+프로젝트의 local `data/annotations/lvis_v1_minival.json`은 generation 편의를 위해 5,000개 image
+record를 가진 manifest이고, official 파일은 4,809개 image record를 가진다. 두 파일의 평가
+annotation은 같은 50,672개이므로 GT가 없는 191개 image record를 포함하더라도 recall
+numerator/denominator와 최종 recall 값은 변하지 않는다. 하지만 논문과 사수 보고에서는
+**official 4,809장 GT universe**와 **5,000장 proposal-generation universe**를 반드시 구분해
+표기한다.
 
 #### 3.2 사수 protocol과 동일한 bbox-area size bucket 결과
 
@@ -9345,13 +9357,20 @@ Small -2.63%p다.
 ### 7. B4096 worst-case 검증 원칙
 
 전체 corrected curve의 B4096에 들어가기 전에 raw image area가 아니라
-`border_margin_px=8` 적용 후 usable area가 가장 작은 이미지를 우선 검사한다.
+`border_margin_px=8` 적용 후 usable area가 가장 작은 이미지를 우선 검사한다. 단, generation은
+local 5,000장 manifest 전체에서 실행되므로 smoke-test 대상도 이 5,000장 universe에서 고른다.
+official GT 4,809장 안에서의 순위는 별도로 병기한다.
 
-| 우선순위 | Image ID | 원본 크기 | Usable 크기 | Usable pixels |
-|---:|---:|---:|---:|---:|
-| 1 | 149770 | 200×145 | 184×129 | 23,736 |
-| 2 | 456394 | 220×176 | 204×160 | 32,640 |
-| regression | 37777 | 352×230 | 336×214 | 71,904 |
+| 역할 | Image ID | 원본 크기 | Usable 크기 | Usable pixels | Official 4,809장 내 상태 |
+|---|---:|---:|---:|---:|---|
+| local generation 최악 조건 | 149770 | 200×145 | 184×129 | 23,736 | 미포함, GT annotation 0개 |
+| official GT 최악 조건 | 456394 | 220×176 | 204×160 | 32,640 | **rank 0** |
+| 과거 실패 regression | 37777 | 352×230 | 336×214 | 71,904 | rank 18 |
+
+`149770`은 official recall set에 없으므로 이 이미지에서 proposal을 성공적으로 생성해도 최종
+recall 곡선의 numerator/denominator에는 영향을 주지 않는다. 그러나 실제 generation job은
+local 5,000장 전체를 처리하므로 이 이미지에서 크래시가 나면 전체 run이 중단된다. 따라서
+**generation robustness smoke test로는 여전히 가장 중요한 worst-case**다.
 
 4,096 points를 23,736 usable pixel에 배치하면 point당 약 5.8 pixel뿐이다. 따라서 3px global
 dedup을 끝까지 유지하지 못해 exact-budget fallback이 일부 발동할 수 있다. fallback 발생은
