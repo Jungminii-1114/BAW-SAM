@@ -1,0 +1,17 @@
+{
+  "seed": 20260806,
+  "gt_source": "/mnt/nvme1/Seher/Dataset/lvis/lvis_v1_minival.json",
+  "official_image_count": 4809,
+  "official_images_with_gt_count": 4752,
+  "excluded_unique_count": 3580,
+  "eligible_count": 1213,
+  "selected_count": 500,
+  "exclude_sources": {
+    "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival50_three_method_v1/minival50_three_method_v1_Production-Uniform-AMG_part00000_custom_amg.jsonl": 50,
+    "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival500_b512_uniform_fraction_confirmatory_v1/heldout_500_official_minival_image_ids.jsonl": 500,
+    "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival_scaleup_u0875_v1/main_3000_image_ids.jsonl": 3000,
+    "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival_scaleup_u0875_v1/smoke_30_image_ids.jsonl": 30
+  },
+  "selector": "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival500_b4096_transfer_v1/heldout_500_b4096_image_ids.jsonl",
+  "correction_note": "v2: rebuilt against official 4,809-image evaluation GT (not the local 5,000-image generation manifest); filtered to images with >=1 GT annotation."
+}

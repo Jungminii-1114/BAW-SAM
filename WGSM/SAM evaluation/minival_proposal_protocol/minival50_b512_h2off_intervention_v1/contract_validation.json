@@ -1,0 +1,21 @@
+{
+  "status": "PASS",
+  "variant": "Hybrid-M32-raw-u0.75-H2Off",
+  "images": 50,
+  "points_per_image": 512,
+  "total_points": 25600,
+  "output_proposals": 3306,
+  "proposals_per_image": 66.12,
+  "stage_counts": {
+    "H3": 5021,
+    "H1": 1314,
+    "None": 19265
+  },
+  "source_counts": {
+    "weighted": 6335,
+    "uniform": 19200,
+    "backfill": 65
+  },
+  "exact_budget_fallback_count": 0,
+  "h2_query_count": 0
+}

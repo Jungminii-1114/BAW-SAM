@@ -1,0 +1,55 @@
+{
+  "protocol": {
+    "small_definition": "GT bbox area < 32^2 pixels",
+    "proposal_score_threshold": 0.5,
+    "bbox_iou_threshold": 0.5,
+    "uniform_jsonl": "WGSM/SAM evaluation/minival_proposal_protocol/minival50_prompt_budget_curve_v2_corrected/B512/minival50_prompt_budget_curve_v2_corrected_B512_UniformOnly-128_part00000_custom_amg.jsonl",
+    "hybrid_jsonl": "WGSM/SAM evaluation/minival_proposal_protocol/minival50_b512_uniform_fraction_refinement_v1/minival50_b512_uniform_fraction_refinement_v1_Hybrid-M32-raw-u0.875_part00000_custom_amg.jsonl"
+  },
+  "candidate_image_counts": {
+    "hybrid_only": 13,
+    "uniform_only": 14
+  },
+  "selections": {
+    "hybrid_only": [
+      {
+        "image_id": 181666,
+        "exclusive": 4,
+        "opposite": 5,
+        "small_gt": 55
+      },
+      {
+        "image_id": 511321,
+        "exclusive": 3,
+        "opposite": 0,
+        "small_gt": 9
+      },
+      {
+        "image_id": 296649,
+        "exclusive": 3,
+        "opposite": 1,
+        "small_gt": 13
+      }
+    ],
+    "uniform_only": [
+      {
+        "image_id": 181666,
+        "exclusive": 5,
+        "opposite": 4,
+        "small_gt": 55
+      },
+      {
+        "image_id": 397133,
+        "exclusive": 3,
+        "opposite": 3,
+        "small_gt": 47
+      },
+      {
+        "image_id": 460347,
+        "exclusive": 2,
+        "opposite": 0,
+        "small_gt": 21
+      }
+    ]
+  }
+}

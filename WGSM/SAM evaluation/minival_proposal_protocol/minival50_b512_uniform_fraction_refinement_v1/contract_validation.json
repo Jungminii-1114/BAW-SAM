@@ -1,0 +1,43 @@
+{
+  "status": "PASS",
+  "variants": {
+    "Hybrid-M32-raw-u0.875": {
+      "images": 50,
+      "points_per_image": 512,
+      "requested_weighted_budget_per_image": 64,
+      "requested_uniform_budget_per_image": 448,
+      "output_proposals": 3403,
+      "proposals_per_image": 68.06,
+      "stage_counts": {
+        "H3": 2360,
+        "H1": 657,
+        "None": 22415,
+        "H2": 168
+      },
+      "source_counts": {
+        "weighted": 3185,
+        "uniform": 22400,
+        "backfill": 15
+      }
+    },
+    "Hybrid-M32-raw-u0.9375": {
+      "images": 50,
+      "points_per_image": 512,
+      "requested_weighted_budget_per_image": 32,
+      "requested_uniform_budget_per_image": 480,
+      "output_proposals": 3291,
+      "proposals_per_image": 65.82,
+      "stage_counts": {
+        "H3": 1094,
+        "H1": 446,
+        "None": 24007,
+        "H2": 53
+      },
+      "source_counts": {
+        "weighted": 1593,
+        "uniform": 24000,
+        "backfill": 7
+      }
+    }
+  }
+}

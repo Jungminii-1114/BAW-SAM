@@ -10000,3 +10000,433 @@ Uniform과 WGSM에 동일한 `Postprocessor(PostprocessConfig)`를 적용하고,
 
 그 결과 전에는 B128 low-budget story를 headline으로 확정하지 않고, custom-AMG NMS 단독 튜닝도
 후순위로 둔다.
+
+---
+
+## Phase 23E — 성능 저하 원인 후보 중 낮은 정보가치 실험 묶음: NMS와 generation filter
+
+### 1. 기록 누락 감사와 분류 원칙
+
+Phase 23D 이후 생성된 결과 디렉터리와 본 문서를 대조했다. 아직 기록되지 않은 실험은 다음처럼
+분류했다.
+
+| 분류 | 실험 | 기록 방식 |
+|---|---|---|
+| 강한 원인 증거 | 실제 LVIS segmentation 기반 query geometry audit | Phase 23F에서 상세 기록 |
+| 직접 개입 | H2 비활성화 | Phase 23G에서 상세 기록 |
+| 정책 탐색 | uniform fraction u0.75/u0.875/u0.9375 | Phase 23G에서 상세 기록 |
+| 통계·공정성 | paired bootstrap, common Top-K, uniform lattice audit | Phase 23G에서 상세 기록 |
+| 확인 실험 | pilot과 분리된 500장 u0.875 confirmatory run | Phase 23H에 사전 계획만 기록; 완료 전 결과 해석 금지 |
+| 낮은 정보가치 음성 결과 | 잘못 연결된 crop-NMS sweep, 올바른 within-crop IoU sweep, confidence/stability sweep | 본 절에 함께 요약 |
+| 불완전 실행 | `full_minival_b4096_m32_v1` 5,000장 시도 | 8/5,000장에서 중단되었으므로 성능 결과로 사용하지 않음 |
+
+여기서 “낮은 정보가치”는 실행이 잘못됐다는 뜻이 아니다. **해당 레버가 proposal 수를 바꾸더라도
+Uniform–WGSM 성능 격차의 방향을 설명하거나 해소하지 못했다**는 뜻이다. 같은 결론을 주는 실험을
+각각 길게 나열하면 핵심 원인이 흐려지므로 세 실험을 하나의 음성 결과 묶음으로 정리한다.
+
+### 2. 고정 평가 조건
+
+- LVIS minival 50장 pilot, 574 GT
+- B512, `custom_amg`
+- `UniformOnly-128` 대 `Hybrid-M32-raw-u0.75`
+- class-agnostic bbox Recall@0.50
+- evaluator operating point: 저장 proposal score `>= 0.50`
+- baseline: Uniform 3,306 proposals, Overall 51.92%, Small 28.05%; WGSM 3,282 proposals,
+  Overall 49.65%, Small 23.78%
+
+### 3. 세 가지 음성 결과
+
+| 원인 가설 / 조작 | proposal 변화 | Recall@0.50 변화 | 판정 |
+|---|---:|---:|---|
+| `gen_nms_thresh` 0.70→0.85/0.95/1.00 | 전혀 없음: Uniform 3,306, WGSM 3,282 고정 | 소수점까지 baseline과 동일 | `crop_nms_thresh`를 바꾼 실험. `crop_n_layers=0`에서 문제의 within-crop NMS 레버가 아니었음 |
+| 실제 within-crop `predictor.args.iou` 0.70→0.85/0.95/1.00 | Uniform 4,153→5,824→28,246; WGSM 4,217→5,886→27,890로 폭증 | WGSM Small 23.78→24.09%, Uniform 28.05→28.35%로 거의 정체 | NMS는 proposal 압축에는 강하게 작동하지만 격차의 주원인은 아님 |
+| confidence/stability 0.30/0.50→0.10/0.25→0/0 | Uniform 3,679→3,852→4,055; WGSM 3,673→3,840→4,027 | evaluator t=0.50에서 두 방법 모두 baseline과 완전히 동일 | 낮은 score proposal만 추가됨. WGSM 특이적 손실을 설명하지 못함 |
+
+within-crop IoU=1.00에서 proposal 수가 약 8.5배 늘어났는데도 WGSM Small recall은 23.78%에서
+24.09%로 0.31%p만 회복했다. 따라서 “겹치는 WGSM mask가 NMS에서 제거되어 Small recall이
+낮다”는 단일 원인 설명은 기각한다. NMS는 계산량과 proposal count를 결정하는 중요한 압축기지만,
+**없던 object coverage를 만들어 주지는 못했다.**
+
+confidence/stability를 완전히 해제한 경우도 동일하다. 저장 proposal 수는 늘었지만 evaluator가 쓰는
+score>=0.50 proposal 집합과 hit GT는 바뀌지 않았다. 이는 generation filter가 공통 absolute bottleneck일
+수는 있어도, 현재 operating point에서 WGSM−Uniform 격차를 만드는 differential bottleneck은 아님을
+뜻한다.
+
+### 4. 결론
+
+다음 가설들은 후속 우선순위에서 내린다.
+
+- crop/inter-crop NMS threshold 단독 튜닝
+- within-crop NMS를 느슨하게 만드는 방식
+- confidence/stability threshold 단독 튜닝
+
+세 레버 모두 proposal 수는 바꾸지만 새로운 GT coverage를 거의 만들지 못했다. 이후 분석은
+**point가 실제 객체 내부로 들어가는가, 어느 stage가 새로운 GT를 커버하는가, 제한된 weighted
+budget이 uniform coverage를 대체할 가치가 있는가**로 이동한다.
+
+재현 경로:
+
+- `SAM evaluation/minival_proposal_protocol/minival50_b512_custom_nms_ablation_v1/`
+- `SAM evaluation/minival_proposal_protocol/minival50_b512_within_crop_iou_ablation_v1/`
+- `SAM evaluation/minival_proposal_protocol/minival50_b512_confidence_stability_ablation_v1/`
+
+---
+
+## Phase 23F — 실제 LVIS segmentation 기반 query geometry audit
+
+### 1. 확인하려는 질문
+
+Phase 23E에서 SAM 내부 filter/NMS만 완화해도 recall이 회복되지 않았다. 따라서 다음 질문을 직접
+측정했다.
+
+1. query가 실제 객체 segmentation 안쪽에 있을수록 유효 proposal을 만들 확률이 높아지는가?
+2. H1/H2/H3는 Small GT에 대해 같은 효율을 보이는가?
+3. weighted branch가 Uniform이 놓친 새로운 GT를 커버하는가, 아니면 이미 커버된 GT에 중복
+   query를 쌓는가?
+
+여기서 query hit는 해당 query가 만든 proposal이 score>=0.50이고 어떤 GT와 bbox IoU>=0.50이면
+성공으로 정의했다. 경계 거리는 GT bbox가 아니라 **decoded LVIS segmentation union**의 signed
+distance를 사용했다. 음수는 객체 밖, 양수는 객체 안이다.
+
+### 2. v1 측정 오류와 v2 교정
+
+초기 v1 audit은 “segmentation boundary”라고 표기했지만 실제 계산에는 채워진 GT bbox rectangle을
+사용했다. bbox 내부는 배경과 다른 객체를 많이 포함하므로 boundary distance의 의미가 달라진다.
+이 수치는 최종 근거에서 제외했다.
+
+v2는 official 4,809-image minival bbox 집합을 기준으로 평가 이미지를 고정하고, project local LVIS
+annotation의 동일 annotation id와 조인하여 polygon/RLE segmentation을 decode했다. 즉 v2의
+`boundary_source=official_lvis_segmentation_union`만 해석에 사용한다.
+
+### 3. 핵심 결과: 실제 객체 안쪽으로 들어갈수록 query hit가 급증
+
+| True segmentation boundary distance | n | Query hit rate | Mean SAM score |
+|---|---:|---:|---:|
+| `< -20 px` 깊은 배경 | 3,984 | 2.89% | 0.7961 |
+| `-20 ~ -5 px` 경계 근처 배경 | 651 | 5.38% | 0.7450 |
+| `-5 ~ 0 px` 경계 바로 바깥 | 367 | 31.61% | 0.6780 |
+| `0 ~ 5 px` 경계 바로 안쪽 | 328 | 65.24% | 0.7786 |
+| `5 ~ 20 px` 적당한 내부 | 430 | **72.56%** | 0.8384 |
+| `> 20 px` 깊은 내부 | 570 | 58.77% | 0.8311 |
+
+가장 큰 변화는 경계를 통과할 때 나타난다. `-5~0 px`의 31.61%에서 `0~5 px`의 65.24%로
+33.63%p 상승한다. Small GT만 따로 봐도 경향은 유지된다.
+
+- 깊은 배경: 0.00%
+- `-20~-5 px`: 0.82%
+- `-5~0 px`: 26.67%
+- `0~5 px`: 52.50%
+- `5~20 px`: **67.74%**
+
+따라서 단순히 “wavelet point의 SAM confidence가 낮다”보다 더 직접적인 병목은 **point가 실제
+물체 내부, 특히 경계에서 몇 픽셀 안쪽으로 들어가느냐**다. 이 관계는 score와 독립적으로 강한
+dose-response를 보인다.
+
+![True-segmentation query geometry audit](<SAM evaluation/minival_proposal_protocol/minival50_query_gt_geometry_audit_v2_segmentation/query_gt_geometry_audit_key_findings.png>)
+
+### 4. Stage별 Small-GT query 효율
+
+| Query source/stage | n | Small-GT hit rate |
+|---|---:|---:|
+| Uniform | 2,548 | 8.48% |
+| WGSM-uniform | 1,944 | 7.66% |
+| **WGSM-H1** | 112 | **27.68%** |
+| **WGSM-H2** | 44 | **0.00%** |
+| WGSM-H3 | 448 | 13.62% |
+
+이 결과는 “weighted query 전체가 나쁘다”는 해석을 반박한다. H1은 Uniform 대비 query당 hit
+효율이 3배 이상이고 H3도 높다. 반면 H2는 Small 표본 44개에서 한 건도 hit하지 못했다.
+H2 내부에서도 `q_minus` 15개와 `q_plus` 29개가 모두 0%였으므로 한쪽 방향만의 문제가 아니다.
+
+H3에서는 representative가 Small 18.97%(174개), tight가 10.26%(273개)였다. H3 자체를 제거하기보다
+representative/tight의 geometry와 중복을 분리해 다루는 편이 합리적이다.
+
+### 5. Unique coverage와 opportunity cost
+
+| Method | Unique GT coverage | Unique Small GT coverage | Weighted-only new GT | Weighted-only new Small GT |
+|---|---:|---:|---:|---:|
+| Uniform | 314/574 | 140/380 | — | — |
+| WGSM | 300/574 | 127/380 | 27 | 25 |
+
+weighted branch는 실제로 Uniform이 놓친 Small GT 25개를 새로 찾는다. 즉 wavelet signal은 완전히
+무가치하지 않다. 그러나 Hybrid는 그 대가로 uniform point 128개를 weighted point로 교체하며,
+잃은 coverage가 새로 얻은 coverage보다 커 전체 unique coverage가 감소한다. 현재 병목은
+“weighted point가 전부 실패”가 아니라 다음 두 현상의 합이다.
+
+1. H1/H3 일부는 강한 신규 신호를 제공한다.
+2. H2와 중복 weighted query가 한정된 budget에서 uniform coverage를 과도하게 대체한다.
+
+### 6. 설계 결정
+
+이 audit은 다음 개입의 근거를 제공한다.
+
+- H2 제거 또는 H2 budget 축소를 직접 개입으로 시험한다.
+- weighted 비율을 25%보다 낮춰 uniform coverage의 opportunity cost를 줄인다.
+- 향후 geometry 변경 시 H1/H3를 일괄 이동하지 않고 stage별로 분리한다.
+- interiorization은 유망하지만 50장 GT를 보고 튜닝한 뒤 같은 표본으로 성능을 주장하지 않는다.
+
+재현 경로:
+
+- `SAM evaluation/minival_proposal_protocol/minival50_query_gt_geometry_audit_v2_segmentation/`
+- 분석: `evaluate_minival_query_gt_geometry_audit.py`
+- 그림: `visualize_minival_query_gt_geometry_audit.py`
+
+---
+
+## Phase 23G — H2 제거 개입, uniform-fraction refinement, 통계·공정성 감사
+
+### 1. 실험 목적
+
+Phase 23F에서 나온 두 원인 가설을 최소 변경으로 검증했다.
+
+1. H2 Small hit=0%이므로 H2를 제거하면 전체 recall이 회복되는가?
+2. weighted branch가 신규 Small GT를 찾더라도 uniform coverage를 너무 많이 대체하므로,
+   uniform fraction을 0.75보다 높이면 균형이 회복되는가?
+
+모든 실험은 동일 50장, B512, custom AMG, score>=0.50, bbox IoU>=0.50 조건이다.
+
+### 2. H2Off 직접 개입 결과
+
+`disabled_stages=("H2",)`를 variant에 추가하고 allocation 이전에 H2 candidate만 제거했다. 결과
+query provenance에서 H2=0, 이미지당 512 point, `final_shortfall=0`을 확인했다.
+
+| Method | Proposals | Overall | Small | Medium | Large |
+|---|---:|---:|---:|---:|---:|
+| Uniform B512 | 3,306 | **51.92%** | **28.05%** | 77.84% | 96.20% |
+| Original u0.75 | 3,282 | 49.65% | 23.78% | **78.44%** | 96.20% |
+| H2Off u0.75 | 3,306 | 49.48% | 24.09% | 77.25% | 96.20% |
+
+H2Off는 Small을 +0.31%p만 회복했고 Overall은 오히려 −0.17%p였다. 이는 H2가 query당 효율이
+낮다는 진단과 모순되지 않는다. H2를 제거해도 동일 25% weighted budget은 다른 weighted query나
+backfill로 채워지므로 **H2의 opportunity cost가 자동으로 uniform coverage로 반환되지 않기 때문**이다.
+따라서 H2Off 단독은 채택하지 않는다.
+
+### 3. Uniform fraction refinement 결과
+
+| Policy | Uniform / weighted points | Proposals | Overall | Small | Medium | Large |
+|---|---:|---:|---:|---:|---:|---:|
+| Uniform | 512 / 0 | 3,306 | **51.92%** | **28.05%** | 77.84% | 96.20% |
+| u0.75 | 384 / 128 | 3,282 | 49.65% | 23.78% | 78.44% | 96.20% |
+| **u0.875** | **448 / 64** | **3,403** | **51.57%** | **27.44%** | **78.44%** | 94.94% |
+| u0.9375 | 480 / 32 | 3,291 | 48.95% | 24.70% | 74.25% | 96.20% |
+
+u0.875가 u0.75 손실의 대부분을 회복했지만 Uniform을 넘지는 못했다. annotation-area Small에서는
+u0.875가 31.84%, Uniform이 31.58%로 u0.875가 GT 한 개를 더 맞혔다. 반면 bbox-area Small은
+27.44% 대 28.05%로 Uniform이 두 개 더 맞혔다. **size 정의 하나에 따라 승패가 뒤집히는 차이**이므로
+50장 결과를 성능 향상으로 주장할 수 없다.
+
+u0.9375가 u0.875보다 나빠진 결과도 단순한 weighted 비율 단조 효과가 아님을 보여준다. 이유는
+아래 lattice audit에서 확인된다.
+
+![Uniform-fraction recall curve](<SAM evaluation/minival_proposal_protocol/minival50_b512_uniform_fraction_refinement_v1/recall_bbox_area/minival_proposal_recall_curve.png>)
+
+### 4. Paired bootstrap: 50장 pilot의 불확실성
+
+이미지 단위 paired bootstrap 10,000회 결과는 다음과 같다. 값은 candidate−Uniform 차이다.
+
+| Candidate | Overall delta (95% CI) | Small delta (95% CI) | 판정 |
+|---|---:|---:|---|
+| u0.75 | −2.26%p [−5.10, +0.66] | **−4.27%p [−8.39, −0.27]** | Small 열세는 pilot에서 지지됨 |
+| H2Off | −2.44%p [−5.32, +0.64] | −3.96%p [−8.30, +0.63] | 0 포함, 개선 증거 없음 |
+| u0.875 | **−0.35%p [−2.65, +2.02]** | **−0.61%p [−3.99, +3.75]** | 사실상 불확실/동률 |
+| u0.9375 | −2.96%p [−5.31, −0.19] | −3.35%p [−7.98, +1.04] | Overall 열세 |
+
+따라서 u0.875는 “가장 유망한 확인 대상”이지 “개선이 입증된 정책”이 아니다.
+
+### 5. 동일 proposal 수와 uniform lattice topology
+
+가장 작은 공통 전역 proposal 수 K=3,282로 score ranking을 잘라도 t=0.50 결과가 사실상 그대로였다.
+Uniform은 Overall 51.92%/Small 28.05%, u0.875는 51.57%/27.44%였다. u0.875가 121개 더 많은
+proposal을 가진 것이 aggregate 결과를 만든 것은 아니다.
+
+더 중요한 공정성 문제는 Hybrid의 uniform branch가 Uniform-only grid의 부분집합이 아니라는 점이다.
+
+| Policy | Uniform points/image | Uniform-B512와 exact coordinate match | Mean nearest distance |
+|---|---:|---:|---:|
+| u0.75 | 384 | 0.260% | 8.92 px |
+| u0.875 | 448 | 0.223% | 9.07 px |
+| u0.9375 | 480 | 0.208% | 8.79 px |
+
+즉 uniform fraction sweep은 “동일 512-grid에서 일부 point만 weighted로 치환”한 nested ablation이
+아니다. 각 fraction에서 meshgrid가 새로 생성되므로 uniform lattice 전체의 위치도 바뀐다. 현재
+결과에는 weighted 비율 효과와 lattice topology 효과가 섞여 있다. 향후 엄밀한 causal ablation은
+512-point master lattice를 먼저 고정하고 그중 일부만 weighted point로 교체해야 한다.
+
+### 6. 실제 이미지에서 본 policy-exclusive Small GT
+
+aggregate recall이 비슷해도 두 정책이 맞히는 GT는 같지 않았다. 50장 중 u0.875-only Small GT가
+있는 이미지는 13장, Uniform-only Small GT가 있는 이미지는 14장이었다. 대표 이미지는 녹색 GT
+box가 hit, 빨간 GT box가 miss이며, `ONLY`가 두 정책 중 한쪽만 맞힌 GT다.
+
+![u0.875-only Small-GT examples](<SAM evaluation/minival_proposal_protocol/minival50_u0875_vs_uniform_small_gt_visualization_v1/montage_hybrid_only.png>)
+
+![Uniform-only Small-GT examples](<SAM evaluation/minival_proposal_protocol/minival50_u0875_vs_uniform_small_gt_visualization_v1/montage_uniform_only.png>)
+
+이 교환 양상은 u0.875가 Uniform을 단순히 열화한 복제본이 아님을 보여준다. weighted 64개는 일부
+Small GT를 새로 찾지만, 다른 Small GT의 uniform coverage를 잃는다. 다음 설계 목표는 weighted
+신호를 없애는 것이 아니라 **신규 hit는 보존하면서 master uniform lattice의 기존 hit를 덜 잃는
+교체 정책**이다.
+
+### 7. 결과물
+
+- H2Off: `SAM evaluation/minival_proposal_protocol/minival50_b512_h2off_intervention_v1/`
+- Fraction refinement: `SAM evaluation/minival_proposal_protocol/minival50_b512_uniform_fraction_refinement_v1/`
+- Bootstrap/Top-K/lattice: `SAM evaluation/minival_proposal_protocol/minival50_b512_policy_uncertainty_v1/`
+- 실제 이미지 비교: `SAM evaluation/minival_proposal_protocol/minival50_u0875_vs_uniform_small_gt_visualization_v1/`
+- 시각화 코드: `visualize_minival_b512_u0875_small_gt_swaps.py`
+
+---
+
+## Phase 23H — 500장 held-out B512 confirmatory 실험
+
+### 1. 왜 500장이 필요한가
+
+u0.875는 50장 pilot에서 Uniform과 거의 동률이었고 신뢰구간이 넓었다. 같은 50장에서 정책을 고르고
+같은 50장으로 결론을 내리면 selection bias가 생긴다. 따라서 official minival에서 pilot 50장을
+제외하고 고정 seed `20260804`로 500장을 추출했다.
+
+![B512 confirmatory analysis design](<SAM evaluation/minival_proposal_protocol/minival500_b512_uniform_fraction_confirmatory_v1/confirmatory_analysis_design.png>)
+
+### 2. 결과 확인 전 고정한 primary 분석
+
+- Primary candidate: `Hybrid-M32-raw-u0.875`
+- Comparator: `UniformOnly-128` label을 유지하되 실제 budget은 둘 다 512
+- Primary metric: bbox-area Small Recall@0.50
+- Primary uncertainty: image-paired bootstrap 10,000회, seed `20260804`
+- Secondary: Overall/Medium/Large, annotation-area size, recall-vs-count, common Top-K
+- u0.75/u0.9375는 secondary ablation이며 500장 결과를 본 뒤 primary로 교체하지 않음
+
+명확한 개선은 Small delta의 paired 95% CI 하한이 0보다 크고 Overall 손실이 관찰되지 않을 때만
+주장한다. CI가 0을 포함하면 point estimate가 양수여도 동률/불확실로 분류한다.
+
+### 3. 생성 계약 검증
+
+완료 후 `contract_validation.json`을 확인했다. 네 policy 모두 500장, 이미지당 512 point, shortfall=0,
+exact-budget fallback=0을 만족했다. 생성 proposal 수는 이미지당 약 58.6~59.7개로 거의 같은 범위에
+있다.
+
+| Policy | Uniform / weighted points | Proposals | Proposals/image | 주요 stage 분포 |
+|---|---:|---:|---:|---|
+| Uniform | 512 / 0 | 29,689 | 59.38 | uniform 256,000 |
+| u0.75 | 384 / 128 | 29,298 | 58.60 | H3 45,148 / H1 11,740 / H2 6,434 |
+| u0.875 | 448 / 64 | 29,857 | 59.71 | H3 23,567 / H1 6,114 / H2 2,171 |
+| u0.9375 | 480 / 32 | 29,648 | 59.30 | H3 11,395 / H1 3,884 / H2 703 |
+
+### 4. 500장 recall 결과
+
+아래 수치는 score threshold 0.50, bbox IoU 0.50, class-agnostic proposal recall이다. 500장 중
+evaluable image-paired bootstrap에는 496장이 사용되었다.
+
+| Policy | Proposals | Overall | Small | Medium | Large |
+|---|---:|---:|---:|---:|---:|
+| Uniform B512 | 29,689 | 52.44% | 20.69% | **76.41%** | 94.83% |
+| u0.75 B512 | 29,298 | 51.93% | 20.41% | 75.32% | 94.74% |
+| u0.875 B512 | 29,857 | 53.06% | 21.68% | **76.51%** | **95.39%** |
+| u0.9375 B512 | 29,648 | **53.33%** | **23.02%** | 75.53% | 95.02% |
+
+annotation-area 기준도 같은 방향이다. Small recall은 Uniform 28.54%, u0.875 29.55%, u0.9375 30.20%였다.
+
+![500-image B512 recall curve](<SAM evaluation/minival_proposal_protocol/minival500_b512_uniform_fraction_confirmatory_v1/recall_bbox_area/minival_proposal_recall_curve.png>)
+
+### 5. Paired bootstrap 판정
+
+사전 고정한 primary hypothesis는 `u0.875 - Uniform`의 bbox-area Small Recall@0.50 개선이다.
+
+| Candidate | Overall delta (95% CI) | Small delta (95% CI) | P(delta>0) | 판정 |
+|---|---:|---:|---:|---|
+| u0.75 | -0.51%p [-1.66, +0.66] | -0.27%p [-2.21, +1.74] | 0.374 | 개선 증거 없음 |
+| **u0.875** | +0.62%p [-0.38, +1.64] | +1.00%p [-0.64, +2.68] | 0.882 | **primary 불확실/동률** |
+| **u0.9375** | +0.89%p [-0.11, +1.87] | **+2.34%p [+0.54, +4.06]** | 0.995 | 탐색적으로 가장 유망 |
+
+따라서 이 confirmatory 실험의 정직한 결론은 “u0.875가 검증됐다”가 아니다. 사전 등록된 u0.875
+primary는 CI가 0을 포함하므로 명확한 개선으로 판정하지 않는다. 대신 secondary였던 u0.9375가
+Small에서 가장 강한 positive signal을 보였다. 다만 사전 계획에서 secondary를 결과 확인 후 headline으로
+교체하지 않기로 했으므로, u0.9375는 **새로운 confirmatory 후보**로만 승격한다.
+
+사전 계획 전문:
+
+- `SAM evaluation/minival_proposal_protocol/minival500_b512_uniform_fraction_confirmatory_v1/MINIVAL500_B512_ANALYSIS_PLAN.md`
+
+결과물:
+
+- `SAM evaluation/minival_proposal_protocol/minival500_b512_uniform_fraction_confirmatory_v1/`
+- Bootstrap summary: `confirmatory_analysis/confirmatory_bootstrap_summary.json`
+- Recall curves: `recall_bbox_area/`, `recall_annotation_area/`
+
+---
+
+## Phase 23I — 3,000장 B512 u0.875 scale-up 재검증
+
+### 1. 실험 목적
+
+500장 confirmatory에서 u0.875 primary는 positive point estimate를 보였지만 CI가 0을 포함했다.
+따라서 더 큰 표본에서 u0.875가 실제로 Uniform을 이기는지, 아니면 500장 point estimate가 표본 변동인지
+확인하기 위해 official minival 내 disjoint 3,000장 scale-up을 수행했다. 이 실험은 `u0.875`만 대상으로
+하며, u0.9375는 포함하지 않는다.
+
+### 2. 실행 및 복구 기록
+
+실행 중 서버 전원/세션 단절로 JSONL 마지막 줄이 깨졌고, 두 파일 모두 `.before_truncate` 백업을 만든 뒤
+깨진 마지막 줄만 제거하고 같은 output directory에서 resume했다. 최종 확인 결과 두 JSONL 모두
+3,000 unique image, bad line 0이었다.
+
+| Variant | Images | Bad lines | Proposals | Proposals/image |
+|---|---:|---:|---:|---:|
+| Uniform B512 | 3,000 | 0 | 178,270 | 59.42 |
+| u0.875 B512 | 3,000 | 0 | 180,098 | 60.03 |
+
+주의: resume 후 summary JSON의 `completed_images`는 재개 이후 처리량만 반영할 수 있으므로 최종 계약은
+summary가 아니라 JSONL unique image count와 evaluator output으로 검증한다.
+
+### 3. 3,000장 recall 결과
+
+score threshold 0.50, bbox IoU 0.50, class-agnostic proposal recall:
+
+| Method | Proposals | Overall | Small | Medium | Large |
+|---|---:|---:|---:|---:|---:|
+| Uniform B512 | 178,270 | 53.28% | 21.25% | **76.58%** | 94.25% |
+| u0.875 B512 | 180,098 | **53.38%** | **21.46%** | 76.43% | **94.45%** |
+| Delta | +1.03% proposals | +0.10%p | +0.21%p | -0.15%p | +0.20%p |
+
+annotation-area 기준:
+
+| Method | Overall | Small | Medium | Large |
+|---|---:|---:|---:|---:|
+| Uniform B512 | 53.28% | 28.49% | **87.77%** | 96.69% |
+| u0.875 B512 | **53.38%** | **28.61%** | 87.75% | **96.92%** |
+| Delta | +0.10%p | +0.12%p | -0.02%p | +0.23%p |
+
+![3,000-image B512 u0.875 recall curve](<SAM evaluation/minival_proposal_protocol/minival_scaleup_u0875_v1/recall_bbox_area/minival_proposal_recall_curve.png>)
+
+### 4. Bootstrap 판정
+
+3,000장 scale-up의 paired bootstrap 결과는 500장보다 더 좁은 CI를 제공했지만, u0.875의 개선은 여전히
+확정되지 않았다.
+
+| Area source | Metric | Delta | 95% CI | P(delta>0) | 판정 |
+|---|---|---:|---:|---:|---|
+| bbox | Overall | +0.095%p | [-0.345, +0.541] | 0.654 | 동률 |
+| bbox | Small | +0.210%p | [-0.549, +0.974] | 0.706 | 동률 |
+| bbox | Medium | -0.142%p | [-0.827, +0.563] | 0.343 | 동률 |
+| bbox | Large | +0.202%p | [-0.148, +0.547] | 0.868 | 약한 positive signal |
+| annotation | Small | +0.114%p | [-0.594, +0.820] | 0.619 | 동률 |
+
+따라서 u0.875는 “해롭지 않은 수준으로 균형을 회복한다”는 해석은 가능하지만, 3,000장에서도
+Uniform 대비 Small recall 향상을 입증하지 못했다. 500장에서 보였던 u0.9375의 더 강한 signal을
+다음 confirmatory 대상으로 삼는 것이 합리적이다.
+
+### 5. 다음 결정
+
+현재 evidence 기준으로 다음 실행 우선순위는 다음과 같다.
+
+1. 퇴근 전 빠른 확인: 남은 official split에서 u0.9375 B512 500장 quick check.
+2. 긍정적이면 야간 실행: `run_minival4259_b512_u09375_final_confirmatory.sh`로 official 4,809장 전체
+   u0.9375 B512 final confirmation.
+3. B4096 transfer는 B512 u0.9375의 full-minival 결론 이후에 실행한다. B4096은 사수 baseline과
+   point-budget을 맞추는 중요한 실험이지만, 현재 가장 유망한 정책 후보를 먼저 확정해야 한다.
+
+결과물:
+
+- `SAM evaluation/minival_proposal_protocol/minival_scaleup_u0875_v1/`
+- Recall curves: `recall_bbox_area/`, `recall_annotation_area/`
+- Bootstrap: `paired_bootstrap_vs_uniform_scaleup3000.csv`, `policy_uncertainty_summary_scaleup3000.json`

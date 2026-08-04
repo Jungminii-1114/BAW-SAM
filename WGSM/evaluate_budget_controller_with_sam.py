@@ -123,6 +123,11 @@ class VariantSpec:
     uniform_fraction: float = 0.5
     max_active_regions: Optional[int] = None
     stage_quality_normalization: str = "raw"
+    # Controlled stage-removal ablation. Candidates (including their jitter
+    # copies) are removed after the shared H1/H2/H3 pool is built and before
+    # quota allocation. The total point budget is still filled by the normal
+    # BudgetController redistribution/backfill path.
+    disabled_stages: tuple[str, ...] = ()
 
 VARIANTS = [
     VariantSpec(
@@ -166,6 +171,44 @@ VARIANTS = [
         uniform_fraction=0.75,
         max_active_regions=32,
         stage_quality_normalization="raw",
+    ),
+    # Phase 23F causal intervention: segmentation-boundary audit found that
+    # H2 contributes no small-object hits in the B512 50-image pilot, while H1
+    # and H3 are more efficient than uniform per query.  Disable only H2 and
+    # let the frozen controller redistribute the same 512-point budget.
+    VariantSpec(
+        name="Hybrid-M32-raw-u0.75-H2Off",
+        uniform_fraction=0.75,
+        max_active_regions=32,
+        stage_quality_normalization="raw",
+        disabled_stages=("H2",),
+    ),
+    # Phase 23G opportunity-cost refinement at B512. The original u0.75
+    # replaces 128 of 512 uniform prompts with weighted prompts; the geometry
+    # audit showed that weighted prompts recover real unique small GTs, but not
+    # enough to offset all lost uniform coverage. These two frozen fractions
+    # test whether a smaller 64/32-point weighted supplement has positive net
+    # value without changing H1/H2/H3 or M.
+    VariantSpec(
+        name="Hybrid-M32-raw-u0.875",
+        uniform_fraction=0.875,
+        max_active_regions=32,
+        stage_quality_normalization="raw",
+    ),
+    VariantSpec(
+        name="Hybrid-M32-raw-u0.9375",
+        uniform_fraction=0.9375,
+        max_active_regions=32,
+        stage_quality_normalization="raw",
+    ),
+    # Phase 23H: does the H2Off gain (23F) and the u0.875 gain (23G) stack, or
+    # do they capture the same opportunity-cost budget and cancel out?
+    VariantSpec(
+        name="Hybrid-M32-raw-u0.875-H2Off",
+        uniform_fraction=0.875,
+        max_active_regions=32,
+        stage_quality_normalization="raw",
+        disabled_stages=("H2",),
     ),
     # Phase 23C mid-budget concentration diagnostics.  These keep the primary
     # M=32 variant frozen and target roughly two weighted queries per active
@@ -449,7 +492,22 @@ def allocate_queries(pools: list[RegionCandidatePool],img_shape: tuple[int, int]
         uniform_config=UniformBranchConfig(),
     )
 
-    final_queries, diagnostic = controller.allocate(pools, img_shape)
+    effective_pools = pools
+    if variant.disabled_stages:
+        disabled = set(variant.disabled_stages)
+        effective_pools = [
+            replace(
+                pool,
+                candidates=[
+                    candidate
+                    for candidate in pool.candidates
+                    if candidate.source_stage not in disabled
+                ],
+            )
+            for pool in pools
+        ]
+
+    final_queries, diagnostic = controller.allocate(effective_pools, img_shape)
 
     return final_queries, diagnostic
 

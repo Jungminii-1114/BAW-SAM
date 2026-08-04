@@ -99,6 +99,21 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--stability-thresh", type=float, default=0.75)
     parser.add_argument("--gen-nms-thresh", type=float, default=0.70)
     parser.add_argument(
+        "--within-crop-iou",
+        type=float,
+        default=None,
+        help=(
+            "Override predictor.args.iou, the IoU threshold Ultralytics uses for NMS within "
+            "each crop (ultralytics/models/sam/predict.py:419) -- this is what actually "
+            "prunes the raw per-point mask candidates down to final proposals. Distinct from "
+            "--gen-nms-thresh/crop_nms_thresh, which is a separate later-stage NMS across "
+            "crops (predict.py:434-438): with crop_n_layers=0 there is only one crop region, "
+            "so that block never executes, and even when it does it can only prune whatever "
+            "survived within-crop NMS first -- it cannot restore proposals already removed "
+            "here. Defaults to the Ultralytics default (0.7) when unset."
+        ),
+    )
+    parser.add_argument(
         "--response-operator",
         default=ResponseOperator.SWT_HAAR_L3.value,
         choices=[operator.value for operator in ResponseOperator],
@@ -399,6 +414,10 @@ def update_summary(path: Path, summary: dict) -> None:
 
 def main() -> None:
     args = parse_args()
+    if not 0.0 <= args.gen_nms_thresh <= 1.0:
+        raise ValueError(f"--gen-nms-thresh must be within [0, 1], got {args.gen_nms_thresh}")
+    if args.within_crop_iou is not None and not 0.0 <= args.within_crop_iou <= 1.0:
+        raise ValueError(f"--within-crop-iou must be within [0, 1], got {args.within_crop_iou}")
     gt_path = Path(args.gt).expanduser().resolve()
     image_dir = Path(args.img_dir).expanduser().resolve()
     checkpoint = Path(args.checkpoint).expanduser().resolve()
@@ -426,6 +445,25 @@ def main() -> None:
     model.predict(np.zeros((64, 64, 3), dtype=np.uint8), verbose=False)
     predictor = model.predictor
     predictor.args.verbose = False
+    default_within_crop_iou = float(predictor.args.iou)
+    if args.within_crop_iou is not None:
+        predictor.args.iou = float(args.within_crop_iou)
+    effective_within_crop_iou = float(predictor.args.iou)
+    if args.within_crop_iou is not None and not np.isclose(
+        effective_within_crop_iou, float(args.within_crop_iou)
+    ):
+        raise RuntimeError(
+            "Failed to override within-crop NMS: "
+            f"requested={args.within_crop_iou}, effective={effective_within_crop_iou}"
+        )
+    print(
+        "[SAM NMS] "
+        f"within_crop_requested={args.within_crop_iou} "
+        f"within_crop_default={default_within_crop_iou} "
+        f"within_crop_effective={effective_within_crop_iou} "
+        f"inter_crop={args.gen_nms_thresh}",
+        flush=True,
+    )
 
     output_paths = {
         variant.name: output_dir
@@ -457,6 +495,10 @@ def main() -> None:
             "pred_iou_thresh": args.pred_iou_thresh,
             "stability_thresh": args.stability_thresh,
             "gen_nms_thresh": args.gen_nms_thresh,
+            "within_crop_iou_requested": args.within_crop_iou,
+            "within_crop_iou_default": default_within_crop_iou,
+            "within_crop_iou_effective": effective_within_crop_iou,
+            "inter_crop_nms_thresh": args.gen_nms_thresh,
         },
         "wgsm_postprocess_applied": False,
     }
@@ -594,6 +636,13 @@ def main() -> None:
                     "width": int(prebudget.img_shape[1]),
                 },
                 "variant": variant.name,
+                "variant_settings": {
+                    "total_budget": int(variant.total_budget),
+                    "uniform_fraction": float(variant.uniform_fraction),
+                    "max_active_regions": variant.max_active_regions,
+                    "stage_quality_normalization": variant.stage_quality_normalization,
+                    "disabled_stages": list(variant.disabled_stages),
+                },
                 "mode": args.mode,
                 "input_point_count": int(points.shape[0]),
                 "output_proposal_count": len(annotations),
@@ -614,6 +663,13 @@ def main() -> None:
                 variant.name,
                 {
                     "output": str(output_paths[variant.name]),
+                    "settings": {
+                        "total_budget": int(variant.total_budget),
+                        "uniform_fraction": float(variant.uniform_fraction),
+                        "max_active_regions": variant.max_active_regions,
+                        "stage_quality_normalization": variant.stage_quality_normalization,
+                        "disabled_stages": list(variant.disabled_stages),
+                    },
                     "completed_images": 0,
                     "input_points": 0,
                     "output_proposals": 0,

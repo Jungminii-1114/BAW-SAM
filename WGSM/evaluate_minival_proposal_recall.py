@@ -237,6 +237,58 @@ def load_proposals(path: Path) -> list[dict]:
     return [normalize_annotation(record) for record in raw_records]
 
 
+def load_selection_image_ids(path: Path) -> set[int]:
+    """Load image IDs from either proposal JSON/JSONL or an image-only selector.
+
+    Experiment selectors are intentionally lightweight JSONL records of the
+    form ``{"image": {"id": ...}}``.  Reusing ``load_proposals`` for those
+    files silently produced an empty ID set because they contain no proposal
+    annotations.  This loader keeps the selector contract separate while still
+    accepting proposal files for backward compatibility.
+    """
+    if not path.is_file():
+        raise FileNotFoundError(path)
+
+    selected_ids: set[int] = set()
+
+    def consume(payload: object) -> None:
+        if isinstance(payload, list):
+            for item in payload:
+                consume(item)
+            return
+        if not isinstance(payload, dict):
+            return
+        image = payload.get("image")
+        if isinstance(image, dict) and image.get("id") is not None:
+            selected_ids.add(int(image["id"]))
+        if payload.get("image_id") is not None:
+            selected_ids.add(int(payload["image_id"]))
+        for key in ("annotations", "predictions"):
+            records = payload.get(key)
+            if isinstance(records, list):
+                for record in records:
+                    if isinstance(record, dict) and record.get("image_id") is not None:
+                        selected_ids.add(int(record["image_id"]))
+
+    if path.suffix.lower() == ".jsonl":
+        with path.open("r", encoding="utf-8") as handle:
+            for line_no, line in enumerate(handle, start=1):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    consume(json.loads(line))
+                except Exception as exc:
+                    raise ValueError(f"{path}:{line_no}: {exc}") from exc
+    else:
+        with path.open("r", encoding="utf-8") as handle:
+            consume(json.load(handle))
+
+    if not selected_ids:
+        raise RuntimeError(f"Selection file contains no image IDs: {path}")
+    return selected_ids
+
+
 def xywh_to_xyxy(boxes: np.ndarray) -> np.ndarray:
     result = boxes.astype(np.float64, copy=True)
     result[:, 2] = result[:, 0] + np.maximum(result[:, 2], 0.0)
@@ -463,8 +515,7 @@ def main() -> None:
                 "--start-index/--max-images"
             )
         selection_path = Path(args.evaluation_image_ids_from).expanduser().resolve()
-        selection_records = load_proposals(selection_path)
-        selected_ids = {int(record["image_id"]) for record in selection_records}
+        selected_ids = load_selection_image_ids(selection_path)
         selection_requested_image_count = len(selected_ids)
         all_gt_image_ids = {int(image["id"]) for image in all_gt_images}
         unknown_ids = selected_ids - all_gt_image_ids

@@ -1,0 +1,8 @@
+{
+  "selection": "fixed-seed random sample of remaining official LVIS minival images, disjoint from 50-pilot + 500-confirmatory",
+  "selection_seed": 20260805,
+  "official_image_count": 4809,
+  "used_id_count": 550,
+  "eligible_count": 4259,
+  "pool_size": 4000
+}

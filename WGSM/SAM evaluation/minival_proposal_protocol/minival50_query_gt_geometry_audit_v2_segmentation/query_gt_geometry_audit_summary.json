@@ -1,0 +1,260 @@
+{
+  "boundary_source": "official_lvis_segmentation_union",
+  "important_note": "v1 used filled GT bbox rectangles despite its segmentation-boundary label; v2 decodes official LVIS segmentations and stratifies raw pixel depth by size",
+  "bucket_summary": {
+    "Uniform": {
+      "n": 25600,
+      "inside_object_pct": 16.765625,
+      "hit_pct": 16.05078125,
+      "mean_score": 0.8292633537130314,
+      "mean_abs_boundary_dist_px": 97.21091903276276
+    },
+    "WGSM-uniform": {
+      "n": 19200,
+      "inside_object_pct": 17.046875,
+      "hit_pct": 16.302083333333332,
+      "mean_score": 0.8286457063484705,
+      "mean_abs_boundary_dist_px": 95.98692312447974
+    },
+    "WGSM-H1": {
+      "n": 1205,
+      "inside_object_pct": 21.991701244813278,
+      "hit_pct": 16.680497925311204,
+      "mean_score": 0.7727503753023771,
+      "mean_abs_boundary_dist_px": 79.09023664828652
+    },
+    "WGSM-H2": {
+      "n": 539,
+      "inside_object_pct": 16.512059369202227,
+      "hit_pct": 12.059369202226344,
+      "mean_score": 0.794219612328816,
+      "mean_abs_boundary_dist_px": 103.663299160676
+    },
+    "WGSM-H3": {
+      "n": 4586,
+      "inside_object_pct": 21.238552115133015,
+      "hit_pct": 18.774531181857828,
+      "mean_score": 0.7927957583008423,
+      "mean_abs_boundary_dist_px": 89.08964211424521
+    }
+  },
+  "small_bucket_summary": {
+    "Uniform": {
+      "n": 2548,
+      "hit_pct": 8.47723704866562
+    },
+    "WGSM-uniform": {
+      "n": 1944,
+      "hit_pct": 7.6646090534979425
+    },
+    "WGSM-H1": {
+      "n": 112,
+      "hit_pct": 27.678571428571427
+    },
+    "WGSM-H2": {
+      "n": 44,
+      "hit_pct": 0.0
+    },
+    "WGSM-H3": {
+      "n": 448,
+      "hit_pct": 13.616071428571429
+    }
+  },
+  "subgroup_summary": {
+    "H1:jitter_copy": {
+      "n": 631,
+      "hit_pct": 17.432646592709983,
+      "inside_segmentation_pct": 22.66244057052298,
+      "small_n": 66,
+      "small_hit_pct": 30.303030303030305
+    },
+    "H1:seed": {
+      "n": 574,
+      "hit_pct": 15.853658536585366,
+      "inside_segmentation_pct": 21.254355400696863,
+      "small_n": 46,
+      "small_hit_pct": 23.91304347826087
+    },
+    "H2:q_minus": {
+      "n": 198,
+      "hit_pct": 10.1010101010101,
+      "inside_segmentation_pct": 15.151515151515152,
+      "small_n": 15,
+      "small_hit_pct": 0.0
+    },
+    "H2:q_plus": {
+      "n": 341,
+      "hit_pct": 13.196480938416423,
+      "inside_segmentation_pct": 17.302052785923753,
+      "small_n": 29,
+      "small_hit_pct": 0.0
+    },
+    "H3:context": {
+      "n": 4,
+      "hit_pct": 25.0,
+      "inside_segmentation_pct": 25.0,
+      "small_n": 0,
+      "small_hit_pct": null
+    },
+    "H3:medium": {
+      "n": 14,
+      "hit_pct": 0.0,
+      "inside_segmentation_pct": 7.142857142857143,
+      "small_n": 1,
+      "small_hit_pct": 0.0
+    },
+    "H3:representative": {
+      "n": 1853,
+      "hit_pct": 19.21208850512682,
+      "inside_segmentation_pct": 23.961144090663787,
+      "small_n": 174,
+      "small_hit_pct": 18.96551724137931
+    },
+    "H3:tight": {
+      "n": 2715,
+      "hit_pct": 18.56353591160221,
+      "inside_segmentation_pct": 19.447513812154696,
+      "small_n": 273,
+      "small_hit_pct": 10.256410256410257
+    }
+  },
+  "boundary_bins": {
+    "[-inf, -20)": {
+      "n": 3984,
+      "hit_pct": 2.8865461847389557,
+      "mean_score": 0.7960653889827977
+    },
+    "[-20, -5)": {
+      "n": 651,
+      "hit_pct": 5.376344086021505,
+      "mean_score": 0.7450395164104284
+    },
+    "[-5, 0)": {
+      "n": 367,
+      "hit_pct": 31.607629427792915,
+      "mean_score": 0.678025808124435
+    },
+    "[0, 5)": {
+      "n": 328,
+      "hit_pct": 65.2439024390244,
+      "mean_score": 0.7786046442030589
+    },
+    "[5, 20)": {
+      "n": 430,
+      "hit_pct": 72.55813953488372,
+      "mean_score": 0.838441073582616
+    },
+    "[20, inf)": {
+      "n": 570,
+      "hit_pct": 58.771929824561404,
+      "mean_score": 0.8310828586680847
+    }
+  },
+  "boundary_bins_by_best_gt_size": {
+    "small": {
+      "[-inf, -20)": {
+        "n": 266,
+        "hit_pct": 0.0
+      },
+      "[-20, -5)": {
+        "n": 122,
+        "hit_pct": 0.819672131147541
+      },
+      "[-5, 0)": {
+        "n": 105,
+        "hit_pct": 26.666666666666668
+      },
+      "[0, 5)": {
+        "n": 80,
+        "hit_pct": 52.5
+      },
+      "[5, 20)": {
+        "n": 31,
+        "hit_pct": 67.74193548387096
+      }
+    },
+    "medium": {
+      "[-inf, -20)": {
+        "n": 847,
+        "hit_pct": 0.8264462809917356
+      },
+      "[-20, -5)": {
+        "n": 189,
+        "hit_pct": 5.8201058201058204
+      },
+      "[-5, 0)": {
+        "n": 127,
+        "hit_pct": 39.37007874015748
+      },
+      "[0, 5)": {
+        "n": 126,
+        "hit_pct": 73.80952380952381
+      },
+      "[5, 20)": {
+        "n": 220,
+        "hit_pct": 76.36363636363636
+      },
+      "[20, inf)": {
+        "n": 73,
+        "hit_pct": 61.64383561643836
+      }
+    },
+    "large": {
+      "[-inf, -20)": {
+        "n": 962,
+        "hit_pct": 11.226611226611226
+      },
+      "[-20, -5)": {
+        "n": 287,
+        "hit_pct": 8.013937282229966
+      },
+      "[-5, 0)": {
+        "n": 133,
+        "hit_pct": 28.571428571428573
+      },
+      "[0, 5)": {
+        "n": 122,
+        "hit_pct": 64.75409836065573
+      },
+      "[5, 20)": {
+        "n": 179,
+        "hit_pct": 68.71508379888269
+      },
+      "[20, inf)": {
+        "n": 497,
+        "hit_pct": 58.35010060362173
+      }
+    }
+  },
+  "coverage_by_method": {
+    "Uniform": {
+      "n_gt": 574,
+      "n_small_gt": 380,
+      "unique": 314,
+      "unique_small": 140,
+      "qsum": 1365.9447386820193,
+      "qn": 49,
+      "weighted_only_unique_gt": 0,
+      "weighted_only_unique_small_gt": 0,
+      "unique_by_bucket": {
+        "Uniform": 314
+      }
+    },
+    "WGSM": {
+      "n_gt": 574,
+      "n_small_gt": 380,
+      "unique": 300,
+      "unique_small": 127,
+      "qsum": 1405.584193596138,
+      "qn": 49,
+      "weighted_only_unique_gt": 27,
+      "weighted_only_unique_small_gt": 25,
+      "unique_by_bucket": {
+        "WGSM-uniform": 273,
+        "WGSM-H1": 86,
+        "WGSM-H2": 28,
+        "WGSM-H3": 156
+      }
+    }
+  }
+}

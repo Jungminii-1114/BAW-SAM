@@ -1,0 +1,32 @@
+{
+  "selection": "fixed-seed random sample of 500 official LVIS minival images after excluding pilot IDs",
+  "selection_seed": 20260804,
+  "official_image_count": 4809,
+  "pilot_id_count": 50,
+  "selected_image_count": 500,
+  "pilot_overlap_count": 0,
+  "first_ids": [
+    785,
+    2431,
+    2587,
+    2685,
+    4134,
+    4495,
+    4765,
+    5037,
+    5529,
+    6012
+  ],
+  "last_ids": [
+    573094,
+    574702,
+    574810,
+    574823,
+    575357,
+    575815,
+    578093,
+    580294,
+    580757,
+    581317
+  ]
+}
