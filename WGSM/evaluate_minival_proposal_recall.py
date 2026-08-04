@@ -95,6 +95,17 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--selection-missing-gt-policy",
+        choices=("error", "drop"),
+        default="error",
+        help=(
+            "How to handle image IDs selected by --evaluation-image-ids-from that "
+            "are absent from the GT image universe. 'error' preserves the strict "
+            "default; 'drop' is required when a 5,000-image generation manifest is "
+            "evaluated against official LVIS minival's 4,809 GT images."
+        ),
+    )
+    parser.add_argument(
         "--output-dir",
         default="SAM evaluation/minival_proposal_recall",
     )
@@ -443,6 +454,8 @@ def main() -> None:
         raise ValueError("--start-index must be >= 0")
     if args.max_images is not None and args.max_images <= 0:
         raise ValueError("--max-images must be > 0")
+    selection_requested_image_count = None
+    selection_unknown_ids: list[int] = []
     if args.evaluation_image_ids_from is not None:
         if args.start_index != 0 or args.max_images is not None:
             raise ValueError(
@@ -452,12 +465,21 @@ def main() -> None:
         selection_path = Path(args.evaluation_image_ids_from).expanduser().resolve()
         selection_records = load_proposals(selection_path)
         selected_ids = {int(record["image_id"]) for record in selection_records}
+        selection_requested_image_count = len(selected_ids)
         all_gt_image_ids = {int(image["id"]) for image in all_gt_images}
         unknown_ids = selected_ids - all_gt_image_ids
         if unknown_ids:
-            raise RuntimeError(
-                f"Selection proposal contains {len(unknown_ids)} image IDs absent from GT; "
-                f"first IDs={sorted(unknown_ids)[:10]}"
+            selection_unknown_ids = sorted(unknown_ids)
+            if args.selection_missing_gt_policy == "error":
+                raise RuntimeError(
+                    f"Selection proposal contains {len(unknown_ids)} image IDs absent from GT; "
+                    f"first IDs={selection_unknown_ids[:10]}"
+                )
+            selected_ids &= all_gt_image_ids
+            print(
+                "Selection/GT intersection: dropped "
+                f"{len(selection_unknown_ids)} image IDs absent from official GT; "
+                f"first IDs={selection_unknown_ids[:10]}"
             )
         gt_images = [
             image for image in all_gt_images if int(image["id"]) in selected_ids
@@ -548,6 +570,10 @@ def main() -> None:
                     else None,
                     "selected_images": len(gt_images),
                     "selected_annotations": len(gt_annotations),
+                    "selection_missing_gt_policy": args.selection_missing_gt_policy,
+                    "selection_requested_images": selection_requested_image_count,
+                    "selection_ids_absent_from_gt_count": len(selection_unknown_ids),
+                    "selection_ids_absent_from_gt": selection_unknown_ids,
                 },
                 "score_thresholds": thresholds,
                 "proposal_image_denominator": args.proposal_image_denominator
