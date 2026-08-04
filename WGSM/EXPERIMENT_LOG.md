@@ -10430,3 +10430,72 @@ Uniform 대비 Small recall 향상을 입증하지 못했다. 500장에서 보�
 - `SAM evaluation/minival_proposal_protocol/minival_scaleup_u0875_v1/`
 - Recall curves: `recall_bbox_area/`, `recall_annotation_area/`
 - Bootstrap: `paired_bootstrap_vs_uniform_scaleup3000.csv`, `policy_uncertainty_summary_scaleup3000.json`
+
+---
+
+## Phase 23J — u0.9375 B512 full-minival 실행 전 500장 quick check
+
+### 1. 실험 목적
+
+Phase 23H에서 secondary policy였던 u0.9375가 bbox-area Small에서 가장 강한 positive signal을 보였다.
+그러나 이는 pre-registered primary가 아니었으므로 곧바로 headline으로 승격할 수 없다. Phase 23I에서
+u0.875가 3,000장 scale-up에서도 사실상 동률로 수렴했기 때문에, 다음 후보를 u0.9375로 옮겨도 되는지
+남은 official split에서 빠르게 확인했다.
+
+이 quick check의 목적은 최종 결론이 아니라, 야간에 긴 `minival4259_b512_u09375_final_v1` run을 걸
+가치가 있는지 판단하는 것이다. 사용한 500장은 full 4,259장 selector의 앞 500장이다.
+
+### 2. 실행 계약
+
+조건은 이전 minival proposal protocol과 동일하게 고정했다.
+
+- Dataset: official minival split에서 pilot 50장과 confirmatory 500장을 제외한 remaining split의 첫 500장
+- Methods: `UniformOnly-128` vs `Hybrid-M32-raw-u0.9375`
+- Budget: B512, 즉 둘 다 image당 512 point
+- WGSM policy: uniform 480 + weighted 32, `max_active_regions=32`, raw stage quality
+- SAM mode: `custom_amg`
+- Filters: `pred_iou_thresh=0.50`, `stability_thresh=0.75`, `within_crop_iou=0.70`, `crop_n_layers=0`
+- Metric: score threshold 0.50, bbox IoU 0.50, class-agnostic proposal recall
+
+최종 JSONL 검증 결과:
+
+| Variant | Images | Bad lines | Proposals | Proposals/image |
+|---|---:|---:|---:|---:|
+| Uniform B512 | 500 | 0 | 29,110 | 58.22 |
+| u0.9375 B512 | 500 | 0 | 29,355 | 58.71 |
+
+### 3. 결과
+
+| Method | Proposals | Overall | Small | Medium | Large |
+|---|---:|---:|---:|---:|---:|
+| Uniform B512 | 29,110 | **52.25%** | 19.42% | **75.19%** | **93.44%** |
+| u0.9375 B512 | 29,355 | 52.18% | **20.09%** | 74.27% | 92.97% |
+| Delta | +0.84% proposals | -0.07%p | **+0.67%p** | -0.91%p | -0.48%p |
+
+![u0.9375 quickcheck recall curve](<SAM evaluation/minival_proposal_protocol/minival4259_b512_u09375_final_v1/quickcheck_500/recall_bbox_area/minival_proposal_recall_curve.png>)
+
+중간 389장 snapshot에서도 같은 방향의 Small 개선이 먼저 관찰되었다. 최종 500장에서는 Small 개선폭이
+유지되었지만, Overall은 거의 동률이고 Medium/Large에서는 작은 손실이 있다.
+
+### 4. 해석
+
+이 결과는 u0.9375가 “확실히 전체적으로 우수하다”는 결론은 아니다. 더 정확한 해석은 다음과 같다.
+
+1. Small recall 개선 신호는 별도 500장 quick check에서도 재현되었다.
+2. 개선폭은 Phase 23H의 +2.34%p보다 작아져 +0.67%p 수준이다.
+3. u0.9375는 weighted point 32개만 넣는 보수적 정책이라 Uniform coverage 손실을 크게 줄이지만,
+   Medium/Large에서 작은 trade-off가 남는다.
+4. 따라서 full official-minival 평가의 질문은 “u0.9375가 무조건 이기는가”가 아니라,
+   **Small 개선이 전체 4,809장에서도 유지되는가, 그리고 그 대가로 Overall/Medium 손실이 허용 가능한가**다.
+
+### 5. 결정
+
+퇴근 전 quick check의 목적은 충족되었다. u0.9375는 full remaining 4,259장 confirmatory run을 걸어볼
+충분한 근거를 제공한다. 다만 최종 paper/report headline은 full 4,809장 combined result와 paired
+uncertainty 분석을 본 뒤 결정한다.
+
+결과물:
+
+- `SAM evaluation/minival_proposal_protocol/minival4259_b512_u09375_final_v1/quickcheck_500/`
+- 최종 recall: `recall_bbox_area/minival_proposal_recall_by_threshold.csv`
+- 중간 snapshot: `interim_snapshot/`
