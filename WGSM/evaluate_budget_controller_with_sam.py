@@ -167,6 +167,16 @@ VARIANTS = [
         max_active_regions=32,
         stage_quality_normalization="raw",
     ),
+    # Phase 23B diagnostic only: at B4096 the nominal weighted budget is 1024,
+    # so M=512 targets roughly two weighted queries per active region.  Keep the
+    # frozen M=32 variant above as the primary method; this variant exists to test
+    # whether high-budget capacity saturation/concentration explains its curve.
+    VariantSpec(
+        name="Hybrid-M512-raw-u0.75",
+        uniform_fraction=0.75,
+        max_active_regions=512,
+        stage_quality_normalization="raw",
+    ),
     VariantSpec(
         name="Hybrid-M32-rank_percentile",
         uniform_fraction=0.5,
