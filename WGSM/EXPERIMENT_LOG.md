@@ -10499,3 +10499,163 @@ uncertainty 분석을 본 뒤 결정한다.
 - `SAM evaluation/minival_proposal_protocol/minival4259_b512_u09375_final_v1/quickcheck_500/`
 - 최종 recall: `recall_bbox_area/minival_proposal_recall_by_threshold.csv`
 - 중간 snapshot: `interim_snapshot/`
+
+---
+
+## Phase 23K — u0.9375 B512 official minival final confirmation
+
+### 1. 실험 목적
+
+Phase 23H의 500장 confirmatory에서 `u0.9375`는 pre-registered primary가 아니었지만,
+bbox-area Small recall에서 가장 강한 positive signal을 보였다. Phase 23I의 3,000장 scale-up에서는
+`u0.875`가 사실상 Uniform과 동률로 수렴했고, Phase 23J의 남은 split 500장 quick check에서도
+`u0.9375`의 Small 개선 방향은 재현되었다.
+
+따라서 이번 실험의 질문은 다음처럼 고정했다.
+
+> **official LVIS minival 4,809장 전체에서, B512 point budget을 동일하게 맞췄을 때
+> `Hybrid-M32-raw-u0.9375`가 Uniform 대비 Small proposal recall을 실제로 올리는가?
+> 그 대가로 Overall/Medium/Large recall 손실은 어느 정도인가?**
+
+이 실험은 새로운 모델 또는 새 post-hoc 튜닝이 아니라, 기존 결과로 선택된 보수적 정책
+`u0.9375`를 official minival 전체에 확장해 확인하는 final confirmation 성격이다.
+
+### 2. Controlled setting
+
+조건은 기존 minival proposal protocol과 동일하게 유지했다.
+
+- Evaluation GT: official LVIS minival  
+  `/mnt/nvme1/Seher/Dataset/lvis/lvis_v1_minival.json`
+- Official images: 4,809
+- Evaluation unit: class-agnostic proposal recall
+- Recall rule: GT bbox와 proposal bbox가 IoU ≥ 0.50이면 해당 GT를 recovered로 계산
+- Score threshold: SAM proposal score ≥ 0.50
+- Size split: bbox-area 기준과 annotation-area 기준을 모두 기록
+- SAM checkpoint: `sam2.1_l.pt`
+- SAM mode: `custom_amg`
+- Point budget: B512, 즉 image당 512 point
+- Crop setting: `crop_n_layers=0`
+- SAM filters: `pred_iou_thresh=0.50`, `stability_thresh=0.75`, `within_crop_iou=0.70`
+- Compared methods:
+  - `Uniform-B512`
+  - `WGSM-u0.9375-B512` = 480 uniform points + 32 WGSM weighted points
+
+Split 구성:
+
+| Split | Images | 역할 |
+|---|---:|---|
+| Pilot | 50 | 초기 protocol/정책 탐색 |
+| Confirmatory | 500 | Phase 23H pre-registered 확인 |
+| Remaining final split | 4,259 | 이번 단계에서 새로 생성 |
+| Combined official minival | 4,809 | 최종 보고용 전체 결과 |
+
+remaining 4,259장은 pilot 50장과 confirmatory 500장을 제외한 official minival 이미지로 고정했고,
+세 split은 pairwise disjoint임을 확인했다.
+
+### 3. Generation contract
+
+remaining 4,259장 생성 결과:
+
+| Variant | Images | Points/image | Weighted budget | Proposals | Proposals/image | exact budget fallback |
+|---|---:|---:|---:|---:|---:|---:|
+| Uniform-B512 | 4,259 | 512 | 0 | 254,418 | 59.74 | 0 |
+| WGSM-u0.9375-B512 | 4,259 | 512 | 32 | 255,280 | 59.94 | 0 |
+
+검증:
+
+- 두 JSONL 모두 4,259 unique image rows
+- bad line 0
+- duplicate image row 0
+- `final_shortfall=0`
+- `exact_budget_fallback_count=0`
+
+즉 이번 결과는 budget invariant가 깨진 상태에서 나온 값이 아니라,
+두 방법 모두 동일하게 image당 512 point를 사용한 controlled comparison이다.
+
+### 4. Remaining 4,259장 결과
+
+#### bbox-area 기준
+
+| Method | Proposals | Overall | Rare | Common | Frequent | Small | Medium | Large |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Uniform-B512 | 254,418 | 53.21% | 58.77% | **52.46%** | 53.22% | 21.45% | **76.18%** | **94.15%** |
+| WGSM-u0.9375-B512 | 255,280 | **53.27%** | **59.21%** | 51.80% | **53.32%** | **21.77%** | 76.02% | 93.93% |
+| Delta | +0.34% proposals | +0.06%p | +0.44%p | -0.67%p | +0.10%p | **+0.32%p** | -0.17%p | -0.23%p |
+
+#### annotation-area 기준
+
+| Method | Overall | Small | Medium | Large |
+|---|---:|---:|---:|---:|
+| Uniform-B512 | 53.21% | 28.84% | **87.35%** | **96.60%** |
+| WGSM-u0.9375-B512 | **53.27%** | **29.04%** | 87.21% | 96.42% |
+| Delta | +0.06%p | **+0.20%p** | -0.14%p | -0.18%p |
+
+remaining split만 보면 `u0.9375`는 Small에서 작지만 일관된 개선을 보이며,
+Overall은 사실상 동률이고 Medium/Large에서는 작은 비용이 있다.
+
+### 5. Combined official 4,809장 결과
+
+pilot 50장 + confirmatory 500장 + remaining 4,259장을 합친 official minival 전체 결과다.
+
+#### bbox-area 기준
+
+| Method | Proposals | Proposals/image | Overall | Rare | Common | Frequent | Small | Medium | Large |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Uniform-B512 | 287,413 | 59.77 | 53.10% | 61.57% | **53.68%** | 53.02% | 21.45% | **76.23%** | **94.25%** |
+| WGSM-u0.9375-B512 | 288,219 | 59.93 | **53.22%** | 61.57% | 52.72% | **53.21%** | **21.96%** | 75.94% | 94.07% |
+| Delta | +0.28% proposals | +0.17 | **+0.12%p** | +0.00%p | -0.96%p | +0.19%p | **+0.51%p** | -0.28%p | -0.18%p |
+
+#### annotation-area 기준
+
+| Method | Overall | Small | Medium | Large |
+|---|---:|---:|---:|---:|
+| Uniform-B512 | 53.10% | 28.84% | **87.60%** | **96.64%** |
+| WGSM-u0.9375-B512 | **53.22%** | **29.16%** | 87.42% | 96.46% |
+| Delta | **+0.12%p** | **+0.32%p** | -0.18%p | -0.18%p |
+
+![u0.9375 B512 full-minival recall curve](<SAM evaluation/minival_proposal_protocol/minival4259_b512_u09375_final_v1/recall_full_bbox_area/minival_proposal_recall_curve.png>)
+
+### 6. Interpretation
+
+이번 결과는 “WGSM이 모든 지표에서 크게 이긴다”는 결론이 아니다. 오히려 더 정직한 결론은 다음과 같다.
+
+1. **Small recall 개선은 official minival 전체에서도 유지된다.**  
+   bbox-area 기준 +0.51%p, annotation-area 기준 +0.32%p로, 개선폭은 크지 않지만 방향은
+   quick check와 final split에서 모두 일관적이다.
+
+2. **Overall은 거의 동률이다.**  
+   combined official minival에서 Overall은 +0.12%p로 사실상 tie에 가깝다.
+   이는 `u0.9375`가 weighted point를 32개만 사용하는 매우 보수적 정책이라,
+   Uniform coverage를 크게 해치지 않으면서 Small 쪽에 약한 bias를 주는 형태로 작동했기 때문이다.
+
+3. **Medium/Large에는 작은 비용이 있다.**  
+   bbox-area 기준 Medium -0.28%p, Large -0.18%p다.
+   따라서 이 정책은 “무상 개선”이라기보다는, 아주 작은 수의 weighted points를 투입해
+   Small recall을 조금 올리고 Medium/Large에서 미세한 손실을 감수하는 trade-off다.
+
+4. **proposal count는 사실상 동일하다.**  
+   u0.9375는 Uniform보다 proposal이 806개 많고, 전체 4,809장 기준 +0.28% 수준이다.
+   따라서 이 결과는 proposal 수를 크게 늘려서 얻은 recall 상승이 아니다.
+
+### 7. 현재 결론과 다음 단계
+
+B512 조건에서는 `Hybrid-M32-raw-u0.9375`가 지금까지 가장 방어 가능한 WGSM 정책이다.
+그러나 개선폭이 작기 때문에 paper/report headline으로 쓰려면 paired bootstrap 또는
+이미지 단위 uncertainty 분석을 추가해 “작지만 안정적인 개선인지”를 확인해야 한다.
+
+동시에 사수 baseline과 point budget을 맞추는 B4096 transfer 실험이 자동으로 시작되었다.
+이 다음 질문은 다음과 같다.
+
+> B512에서 보인 Small 개선이 더 큰 point budget B4096에서도 유지되는가,
+> 아니면 high-budget regime에서는 Uniform이 이미 충분히 촘촘해서 WGSM의 이점이 사라지는가?
+
+결과물:
+
+- `SAM evaluation/minival_proposal_protocol/minival4259_b512_u09375_final_v1/`
+- Generation contract: `contract_validation.json`
+- Remaining split recall:
+  - `recall_remaining_bbox_area/`
+  - `recall_remaining_annotation_area/`
+- Combined official minival recall:
+  - `recall_full_bbox_area/`
+  - `recall_full_annotation_area/`

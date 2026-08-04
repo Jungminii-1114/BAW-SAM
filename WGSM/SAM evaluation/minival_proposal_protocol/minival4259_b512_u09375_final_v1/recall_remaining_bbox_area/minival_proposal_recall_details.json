@@ -1,0 +1,279 @@
+{
+  "gt": "/mnt/nvme1/Seher/Dataset/lvis/lvis_v1_minival.json",
+  "iou_threshold": 0.5,
+  "size_area_source": "bbox",
+  "gt_selection": {
+    "start_index": 0,
+    "max_images": null,
+    "evaluation_image_ids_from": "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival4259_b512_u09375_final_v1/heldout_4259_official_minival_image_ids.jsonl",
+    "selected_images": 4259,
+    "selected_annotations": 44167,
+    "selection_missing_gt_policy": "error",
+    "selection_requested_images": 4259,
+    "selection_ids_absent_from_gt_count": 0,
+    "selection_ids_absent_from_gt": []
+  },
+  "score_thresholds": [
+    0.5,
+    0.6,
+    0.7,
+    0.75,
+    0.8,
+    0.85,
+    0.9
+  ],
+  "proposal_image_denominator": 4259,
+  "proposal_count_scope": "selected_gt",
+  "results": [
+    {
+      "method": "Uniform-B512",
+      "score_threshold": 0.5,
+      "proposal_count": 254418,
+      "overall": 0.5320940974030385,
+      "rare": 0.5877192982456141,
+      "common": 0.5246478873239436,
+      "frequent": 0.5322475412609042,
+      "small": 0.2145203679369251,
+      "medium": 0.7618354474249671,
+      "large": 0.9415322580645161,
+      "proposals_per_gt_image": 59.73655787743602,
+      "proposals_per_dataset_image": 59.73655787743602
+    },
+    {
+      "method": "Uniform-B512",
+      "score_threshold": 0.6,
+      "proposal_count": 222721,
+      "overall": 0.5098603029411098,
+      "rare": 0.5614035087719298,
+      "common": 0.5078247261345853,
+      "frequent": 0.5097020515670686,
+      "small": 0.19865778111507415,
+      "medium": 0.7288417550426284,
+      "large": 0.9216081593927894,
+      "proposals_per_gt_image": 52.29420051655318,
+      "proposals_per_dataset_image": 52.29420051655318
+    },
+    {
+      "method": "Uniform-B512",
+      "score_threshold": 0.7,
+      "proposal_count": 190013,
+      "overall": 0.4825095659655399,
+      "rare": 0.543859649122807,
+      "common": 0.4878716744913928,
+      "frequent": 0.48184036923374335,
+      "small": 0.1795100431762718,
+      "medium": 0.688431413322243,
+      "large": 0.8958728652751423,
+      "proposals_per_gt_image": 44.61446348908194,
+      "proposals_per_dataset_image": 44.61446348908194
+    },
+    {
+      "method": "Uniform-B512",
+      "score_threshold": 0.75,
+      "proposal_count": 171404,
+      "overall": 0.4630832974845473,
+      "rare": 0.5394736842105263,
+      "common": 0.4706572769953052,
+      "frequent": 0.4621946209796293,
+      "small": 0.16543082410362306,
+      "medium": 0.6591807028488251,
+      "large": 0.8797438330170778,
+      "proposals_per_gt_image": 40.24512796431087,
+      "proposals_per_dataset_image": 40.24512796431087
+    },
+    {
+      "method": "Uniform-B512",
+      "score_threshold": 0.8,
+      "proposal_count": 149595,
+      "overall": 0.436185387280096,
+      "rare": 0.5087719298245614,
+      "common": 0.44640062597809077,
+      "frequent": 0.43515453205422516,
+      "small": 0.1455791252111883,
+      "medium": 0.6183544742496707,
+      "large": 0.8588709677419355,
+      "proposals_per_gt_image": 35.124442357360884,
+      "proposals_per_dataset_image": 35.124442357360884
+    },
+    {
+      "method": "Uniform-B512",
+      "score_threshold": 0.85,
+      "proposal_count": 122601,
+      "overall": 0.39275929992981184,
+      "rare": 0.4473684210526316,
+      "common": 0.3998435054773083,
+      "frequent": 0.392020878138366,
+      "small": 0.11366622864651774,
+      "medium": 0.5563873293130935,
+      "large": 0.8180740037950665,
+      "proposals_per_gt_image": 28.78633482038037,
+      "proposals_per_dataset_image": 28.78633482038037
+    },
+    {
+      "method": "Uniform-B512",
+      "score_threshold": 0.9,
+      "proposal_count": 86098,
+      "overall": 0.3162994996264179,
+      "rare": 0.36403508771929827,
+      "common": 0.3192488262910798,
+      "frequent": 0.315854336321678,
+      "small": 0.06467054627370002,
+      "medium": 0.43723573854578224,
+      "large": 0.7452561669829222,
+      "proposals_per_gt_image": 20.215543554825075,
+      "proposals_per_dataset_image": 20.215543554825075
+    },
+    {
+      "method": "WGSM-u0.9375-B512",
+      "score_threshold": 0.5,
+      "proposal_count": 255280,
+      "overall": 0.5326601308669369,
+      "rare": 0.5921052631578947,
+      "common": 0.5179968701095462,
+      "frequent": 0.5332382862528091,
+      "small": 0.21771165759339214,
+      "medium": 0.7601718999098912,
+      "large": 0.9392789373814042,
+      "proposals_per_gt_image": 59.938952805822964,
+      "proposals_per_dataset_image": 59.938952805822964
+    },
+    {
+      "method": "WGSM-u0.9375-B512",
+      "score_threshold": 0.6,
+      "proposal_count": 223495,
+      "overall": 0.5099508682953336,
+      "rare": 0.5877192982456141,
+      "common": 0.5035211267605634,
+      "frequent": 0.5099195321750477,
+      "small": 0.20264689318565796,
+      "medium": 0.724544257295349,
+      "large": 0.9193548387096774,
+      "proposals_per_gt_image": 52.47593331768021,
+      "proposals_per_dataset_image": 52.47593331768021
+    },
+    {
+      "method": "WGSM-u0.9375-B512",
+      "score_threshold": 0.7,
+      "proposal_count": 190193,
+      "overall": 0.4816491951004143,
+      "rare": 0.5745614035087719,
+      "common": 0.4835680751173709,
+      "frequent": 0.4810187758258222,
+      "small": 0.1831706401351605,
+      "medium": 0.6816385943023497,
+      "large": 0.8937381404174574,
+      "proposals_per_gt_image": 44.65672693120451,
+      "proposals_per_dataset_image": 44.65672693120451
+    },
+    {
+      "method": "WGSM-u0.9375-B512",
+      "score_threshold": 0.75,
+      "proposal_count": 171651,
+      "overall": 0.46263047071342855,
+      "rare": 0.5745614035087719,
+      "common": 0.46870109546165883,
+      "frequent": 0.46163883720368265,
+      "small": 0.16834052937863714,
+      "medium": 0.6553684064601095,
+      "large": 0.8765417457305503,
+      "proposals_per_gt_image": 40.30312279877906,
+      "proposals_per_dataset_image": 40.30312279877906
+    },
+    {
+      "method": "WGSM-u0.9375-B512",
+      "score_threshold": 0.8,
+      "proposal_count": 149891,
+      "overall": 0.4374080195621165,
+      "rare": 0.5482456140350878,
+      "common": 0.4495305164319249,
+      "frequent": 0.43604861899813935,
+      "small": 0.1493335836305613,
+      "medium": 0.618285159769876,
+      "large": 0.8559060721062619,
+      "proposals_per_gt_image": 35.19394223996243,
+      "proposals_per_dataset_image": 35.19394223996243
+    },
+    {
+      "method": "WGSM-u0.9375-B512",
+      "score_threshold": 0.85,
+      "proposal_count": 122687,
+      "overall": 0.3925328865442525,
+      "rare": 0.4692982456140351,
+      "common": 0.3986697965571205,
+      "frequent": 0.3917309039943938,
+      "small": 0.11624741880983668,
+      "medium": 0.5518818881264296,
+      "large": 0.8180740037950665,
+      "proposals_per_gt_image": 28.80652735383893,
+      "proposals_per_dataset_image": 28.80652735383893
+    },
+    {
+      "method": "WGSM-u0.9375-B512",
+      "score_threshold": 0.9,
+      "proposal_count": 85896,
+      "overall": 0.3173862838771028,
+      "rare": 0.36403508771929827,
+      "common": 0.3149452269170579,
+      "frequent": 0.3172800425295411,
+      "small": 0.06584381452975409,
+      "medium": 0.4370971095861926,
+      "large": 0.7482210626185958,
+      "proposals_per_gt_image": 20.168114580887533,
+      "proposals_per_dataset_image": 20.168114580887533
+    }
+  ],
+  "diagnostics": {
+    "Uniform-B512": {
+      "loaded_proposal_count": 254418,
+      "proposal_count_on_selected_gt_images": 254418,
+      "proposal_count_outside_selected_gt_images": 0,
+      "loaded_proposal_image_count": 4259,
+      "proposal_image_count": 4259,
+      "gt_image_count": 4259,
+      "gt_count": 44167,
+      "gt_with_any_iou_match": 23501,
+      "gt_without_any_iou_match": 20666,
+      "gt_frequency_counts": {
+        "r": 228,
+        "c": 2556,
+        "f": 41383
+      },
+      "gt_size_counts": {
+        "small": 21308,
+        "medium": 14427,
+        "large": 8432
+      },
+      "size_area_source": "bbox",
+      "proposal_count_scope": "selected_gt",
+      "source_files": [
+        "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival4259_b512_u09375_final_v1/minival4259_b512_u09375_final_v1_UniformOnly-128_part00000_custom_amg.jsonl"
+      ]
+    },
+    "WGSM-u0.9375-B512": {
+      "loaded_proposal_count": 255280,
+      "proposal_count_on_selected_gt_images": 255280,
+      "proposal_count_outside_selected_gt_images": 0,
+      "loaded_proposal_image_count": 4259,
+      "proposal_image_count": 4259,
+      "gt_image_count": 4259,
+      "gt_count": 44167,
+      "gt_with_any_iou_match": 23526,
+      "gt_without_any_iou_match": 20641,
+      "gt_frequency_counts": {
+        "r": 228,
+        "c": 2556,
+        "f": 41383
+      },
+      "gt_size_counts": {
+        "small": 21308,
+        "medium": 14427,
+        "large": 8432
+      },
+      "size_area_source": "bbox",
+      "proposal_count_scope": "selected_gt",
+      "source_files": [
+        "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival4259_b512_u09375_final_v1/minival4259_b512_u09375_final_v1_Hybrid-M32-raw-u0.9375_part00000_custom_amg.jsonl"
+      ]
+    }
+  }
+}

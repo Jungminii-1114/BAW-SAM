@@ -1,0 +1,21 @@
+{
+  "status": "PASS",
+  "variants": {
+    "Uniform-B512": {
+      "images": 4259,
+      "points_per_image": 512,
+      "weighted_budget": 0,
+      "proposals": 254418,
+      "proposals_per_image": 59.73655787743602,
+      "exact_budget_fallback_count": 0
+    },
+    "WGSM-u0.9375-B512": {
+      "images": 4259,
+      "points_per_image": 512,
+      "weighted_budget": 32,
+      "proposals": 255280,
+      "proposals_per_image": 59.938952805822964,
+      "exact_budget_fallback_count": 0
+    }
+  }
+}
