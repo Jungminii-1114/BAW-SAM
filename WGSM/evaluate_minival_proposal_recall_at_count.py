@@ -233,7 +233,7 @@ def main() -> None:
     plot_path = output_dir / "minival_proposal_recall_at_matched_count.png"
     fieldnames = list(rows[0])
     with csv_path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer = csv.DictWriter(handle, fieldnames=fieldnames, lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
     with json_path.open("w", encoding="utf-8") as handle:
