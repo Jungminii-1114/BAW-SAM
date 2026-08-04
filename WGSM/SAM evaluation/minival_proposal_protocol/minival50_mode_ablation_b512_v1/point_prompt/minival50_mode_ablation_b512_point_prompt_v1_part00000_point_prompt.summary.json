@@ -1,0 +1,34 @@
+{
+  "gt": "/mnt/nvme1/Jungmin/data/annotations/lvis_v1_minival.json",
+  "image_dir": "/mnt/nvme1/Jungmin/data/val2017",
+  "checkpoint": "/mnt/nvme1/Jungmin/sam2.1_l.pt",
+  "mode": "point_prompt",
+  "run_name": "minival50_mode_ablation_b512_point_prompt_v1",
+  "start_index": 0,
+  "selected_image_count": 50,
+  "variants": {
+    "Hybrid-M32-raw-u0.75": {
+      "output": "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival50_mode_ablation_b512_v1/point_prompt/minival50_mode_ablation_b512_point_prompt_v1_Hybrid-M32-raw-u0.75_part00000_point_prompt.jsonl",
+      "completed_images": 50,
+      "input_points": 25600,
+      "output_proposals": 25600,
+      "sam_seconds": 75.28630375862122
+    },
+    "UniformOnly-128": {
+      "output": "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival50_mode_ablation_b512_v1/point_prompt/minival50_mode_ablation_b512_point_prompt_v1_UniformOnly-128_part00000_point_prompt.jsonl",
+      "completed_images": 50,
+      "input_points": 25600,
+      "output_proposals": 25600,
+      "sam_seconds": 74.81571555137634
+    }
+  },
+  "sam_internal_settings": {
+    "production_points_stride": 64,
+    "points_batch_size": 64,
+    "crop_n_layers": 0,
+    "pred_iou_thresh": 0.5,
+    "stability_thresh": 0.75,
+    "gen_nms_thresh": 0.7
+  },
+  "wgsm_postprocess_applied": false
+}

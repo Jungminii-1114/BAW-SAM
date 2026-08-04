@@ -9856,3 +9856,147 @@ SAM evaluation/minival_proposal_protocol/
 ```
 
 대용량 proposal JSONL과 queue/recovery 로그는 재현용으로 로컬에만 보존하고 Git에는 포함하지 않는다.
+
+---
+
+## Phase 23D — B512 `custom_amg` 대 direct `point_prompt` mode ablation
+
+### 1. 확인하려는 질문
+
+Phase 23A~C의 minival 결과는 WGSM point를 Ultralytics automatic-mask-generation의
+`point_grids`로 주입한 `custom_amg` 경로에서 생성됐다. 이 경로는 direct point prompt와 달리
+confidence, stability 및 internal NMS를 거친다. WGSM은 유망 영역에 point를 밀집시키므로, 서로
+겹치는 proposal이 AMG 내부에서 더 많이 제거되어 Uniform보다 불리할 수 있다는 가설을 검증했다.
+
+단순히 WGSM의 두 mode만 비교하면 mode 자체의 recall/출력 수 차이와 WGSM-specific penalty를
+분리할 수 없다. 따라서 동일 50장, 동일 B512 query를 사용한 2×2 설계를 사용했다.
+
+| Point allocation | AMG grid injection | Direct point prompt |
+|---|---|---|
+| Uniform | `Uniform-custom` | `Uniform-point` |
+| WGSM-M32-raw-u0.75 | `WGSM-custom` | `WGSM-point` |
+
+Primary 판정은 각 mode 내부의
+
+$$
+\Delta_{mode}=R(\mathrm{WGSM}_{mode})-R(\mathrm{Uniform}_{mode})
+$$
+
+이며, mode interaction은 $\Delta_{point}-\Delta_{custom}$으로 계산했다.
+
+### 2. 실행 경로 차이
+
+`custom_amg`는 custom point grid를 automatic generation 경로에 전달하며 다음 내부 설정을 쓴다.
+
+- `conf_thres=0.50`
+- `stability_score_thresh=0.75`
+- `crop_nms_thresh=0.70`
+- `crop_n_layers=0`
+
+`point_prompt`는 `model.predict(points=..., conf=0.0)`을 직접 호출하고 입력 point당 mask 하나를
+반환한다. AMG stability/NMS는 적용되지 않으며 score threshold는 저장 후 evaluator에서 적용한다.
+따라서 이번 실험은 **generation path 전체의 ablation**이고 NMS 하나만의 단독 ablation은 아니다.
+
+### 3. OOM 발견과 수정
+
+초기 실행에서는 `--points-batch-size=64`가 `point_prompt` 경로에 wiring되지 않아 512점을 한 번에
+mask decoder로 보냈다. 첫 이미지의 두 variant는 완료됐지만 CUDA reserved workspace가 누적되어
+두 번째 이미지에서 추가 4 GiB 할당에 실패했다.
+
+수정 후에는 point를 64개씩 chunk하고 각 batch 결과의 box/score 계약을 검증한 뒤 연결한다.
+CPU로 결과를 옮긴 후 사용하지 않는 CUDA cache도 반환한다. 최초 1장 결과는 single-batch와
+chunked 결과를 혼합하지 않도록 `--overwrite`로 삭제하고 50장을 처음부터 재실행했다.
+
+최종 실행 계약은 모두 통과했다.
+
+- 두 variant 모두 50/50 이미지
+- 이미지당 input point 512
+- 이미지당 output proposal 512
+- 총 25,600 point/proposal per variant
+- query provenance 512개/이미지
+- custom-AMG 실행과 point-prompt 실행의 `(x,y,source,stage,region_id)` mismatch: **0/50**
+- 평균 SAM 시간: WGSM 1.506초/이미지, Uniform 1.496초/이미지
+
+따라서 mode 이외의 point allocation 차이는 없다.
+
+### 4. Score threshold 0.50 결과
+
+평가는 동일 50장/574 GT, bbox-area size bucket, class-agnostic bbox IoU≥0.50으로 수행했다.
+
+| Method | Retained proposals | Overall | Small | Medium | Large |
+|---|---:|---:|---:|---:|---:|
+| **Uniform-custom** | 3,306 | **51.92%** | 28.05% | 77.84% | 96.20% |
+| WGSM-custom | 3,282 | 49.65% | 23.78% | **78.44%** | 96.20% |
+| **Uniform-point** | 23,616 | **54.36%** | **30.18%** | **82.63%** | 94.94% |
+| WGSM-point | 23,418 | 52.44% | 29.88% | 76.65% | 94.94% |
+
+WGSM−Uniform 차이는 다음과 같다.
+
+| Mode | Overall gap | Small gap | Medium gap | Large gap |
+|---|---:|---:|---:|---:|
+| custom AMG | −2.26%p | **−4.27%p** | +0.60%p | 0.00%p |
+| direct point | −1.92%p | **−0.30%p** | −5.99%p | 0.00%p |
+| interaction, point−custom | +0.35%p | **+3.96%p** | −6.59%p | 0.00%p |
+
+가장 중요한 결과는 두 가지다.
+
+1. **AMG 경로가 WGSM의 Small 손실을 크게 증폭한다.** 동일 point에서 direct mode로 바꾸면
+   Small 격차가 −4.27%p에서 −0.30%p로 거의 사라진다. 따라서 custom AMG와 WGSM의 밀집
+   sampling 사이에 size-dependent incompatibility가 있다는 가설은 지지된다.
+2. **그러나 AMG/NMS가 Overall 열세의 전부는 아니다.** direct point에서도 WGSM은 Overall
+   −1.92%p이며 특히 Medium −5.99%p다. “NMS만 제거하면 WGSM이 Uniform을 이긴다”는 강한
+   가설은 반증됐다.
+
+높은 score threshold에서는 양상이 달라진다. t=0.90에서 direct point WGSM은 Uniform보다
+Overall +0.70%p, Small +0.91%p 높고 proposal 수도 11,764 vs 12,496으로 적다. 이는 WGSM이
+모든 operating point에서 열등한 것이 아니라, score calibration과 retained proposal 구간에 따라
+우세 구간이 존재함을 뜻한다.
+
+### 5. 동일 proposal 수 결과와 score-ranking 함정
+
+score≥0.50 집합을 전역 score 순으로 잘라 동일 K를 비교하면 custom mode에서는 Uniform이 우세하지만
+direct point mode에서는 WGSM이 우세했다.
+
+| K | custom: WGSM−Uniform Overall | point: WGSM−Uniform Overall |
+|---:|---:|---:|
+| 1,000 | −2.96%p | +0.35%p |
+| 2,000 | −0.70%p | +1.74%p |
+| 3,000 | −1.74%p | +2.09%p |
+| 3,282 | −2.26%p | **+2.61%p** |
+
+그러나 direct point의 top-K를 Small-object 효율 결과로 해석해서는 안 된다. 두 방법 모두
+K≤3,282에서 Small recall이 0%였다. top-3,282 proposal의 94% 이상이 이미지 면적 10%를 넘는
+큰 mask였으며, SAM score가 큰 mask를 우선하는 경향이 강했다.
+
+WGSM-point의 top-3,282 구성도 uniform 2,879개, weighted 391개, backfill 12개였다. 전체 query의
+weighted 비율은 약 25%지만 top-score 집합에서는 약 12%만 남았다. 즉 raw SAM score ranking은
+WGSM의 weighted small-object 후보를 후순위로 밀어내며, global Top-K만으로 small-object proposal
+효율을 평가하면 잘못된 결론을 낼 수 있다.
+
+![B512 mode-ablation threshold curve](<SAM evaluation/minival_proposal_protocol/minival50_mode_ablation_b512_v1/comparison_bbox_area/minival_proposal_recall_curve.png>)
+
+![B512 mode-ablation matched-count curve](<SAM evaluation/minival_proposal_protocol/minival50_mode_ablation_b512_v1/comparison_bbox_area/matched_count/minival_proposal_recall_at_matched_count.png>)
+
+### 6. 결론과 다음 우선순위
+
+이번 실험으로 기존 direct point-prompt 파이프라인과 새 custom-AMG 결과의 차이를 일부 설명할 수
+있게 됐다.
+
+- custom AMG는 proposal 수를 약 23.5k에서 3.3k로 크게 줄이면서도 대부분의 recall을 보존해
+  proposal 효율 자체는 높다.
+- 하지만 그 압축 과정은 WGSM의 Small coverage를 Uniform보다 더 크게 손상한다.
+- direct point prompt에서는 Small 격차가 거의 사라지지만 Overall/Medium 우세는 아직 회복되지
+  않는다.
+- raw direct point 결과는 중복 proposal이 매우 많고 기존 검증 파이프라인의 `postprocess.py`를
+  아직 거치지 않았다. 따라서 과거 Phase 5~14와 완전히 같은 실행 경로를 재현한 결과는 아니다.
+
+다음 최우선 실험은 direct point prompt의 512 masks를 이미지 단위 메모리에서만 유지하면서
+Uniform과 WGSM에 동일한 `Postprocessor(PostprocessConfig)`를 적용하고, filtered masks를 bbox로
+변환해 저장하는 streaming 평가다. raw 대 postprocess 결과를 함께 저장하면 다음을 분리할 수 있다.
+
+1. point allocation 자체의 recall 차이
+2. duplicate/quality/size postprocess의 상대적 영향
+3. postprocess 후 동일 proposal 수에서의 실제 Small recall 효율
+
+그 결과 전에는 B128 low-budget story를 headline으로 확정하지 않고, custom-AMG NMS 단독 튜닝도
+후순위로 둔다.
