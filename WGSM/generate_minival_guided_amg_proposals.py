@@ -318,18 +318,48 @@ def run_point_prompt(
     model,
     image_path: Path,
     points: np.ndarray,
+    points_batch_size: int,
 ) -> tuple[np.ndarray, np.ndarray, float]:
+    if points_batch_size <= 0:
+        raise ValueError(f"points_batch_size must be > 0, got {points_batch_size}")
     if torch.cuda.is_available():
         torch.cuda.synchronize()
     start = time.time()
-    results = model.predict(str(image_path), points=points.tolist(), conf=0.0, verbose=False)
+    boxes_parts: list[np.ndarray] = []
+    score_parts: list[np.ndarray] = []
+    for batch_start in range(0, points.shape[0], points_batch_size):
+        point_batch = points[batch_start : batch_start + points_batch_size]
+        results = model.predict(
+            str(image_path),
+            points=point_batch.tolist(),
+            conf=0.0,
+            verbose=False,
+        )
+        if not results:
+            raise RuntimeError(
+                f"SAM returned no Results object for point batch starting at {batch_start}."
+            )
+        result = results[0].cpu()
+        batch_boxes, batch_scores = result_arrays(result)
+        if batch_boxes.shape[0] != point_batch.shape[0]:
+            raise RuntimeError(
+                "Point-prompt batch contract failed: "
+                f"start={batch_start}, points={point_batch.shape[0]}, "
+                f"proposals={batch_boxes.shape[0]}"
+            )
+        boxes_parts.append(batch_boxes)
+        score_parts.append(batch_scores)
+        del result, results
+        if torch.cuda.is_available():
+            # Ultralytics keeps large decoder workspaces in the caching allocator.
+            # Releasing unused cached blocks prevents later image batches from
+            # failing even though live tensors fit in memory.
+            torch.cuda.empty_cache()
     if torch.cuda.is_available():
         torch.cuda.synchronize()
     elapsed = time.time() - start
-    if not results:
-        raise RuntimeError("SAM returned no Results object.")
-    result = results[0].cpu()
-    boxes, scores = result_arrays(result)
+    boxes = np.concatenate(boxes_parts, axis=0) if boxes_parts else np.zeros((0, 4), np.float32)
+    scores = np.concatenate(score_parts, axis=0) if score_parts else np.zeros((0,), np.float32)
     if boxes.shape[0] != points.shape[0]:
         raise RuntimeError(
             f"Point-prompt contract failed: points={points.shape[0]}, proposals={boxes.shape[0]}"
@@ -546,7 +576,12 @@ def main() -> None:
                     args,
                 )
             else:
-                boxes, scores, sam_sec = run_point_prompt(model, image_path, points)
+                boxes, scores, sam_sec = run_point_prompt(
+                    model,
+                    image_path,
+                    points,
+                    args.points_batch_size,
+                )
             annotations = [
                 xyxy_annotation(image_id, variant.name, index, box, score)
                 for index, (box, score) in enumerate(zip(boxes, scores))
