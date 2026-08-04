@@ -227,6 +227,10 @@ class BudgetAllocationDiagnostic:
     region_backfill_count: int
     backfill_count: int
     final_shortfall: int
+    # 고밀도 budget에서 global_dedup_radius_px를 끝까지 지키면 고유 point를
+    # total_budget만큼 배치할 수 없는 경우에만 사용하는 최후의 exact-budget 보충 수.
+    # 일반 uniform/region leftover backfill과 달리 거리 제약을 완화하므로 별도로 기록한다.
+    exact_budget_fallback_count: int = 0
 
 
 class BudgetController(object):
@@ -600,6 +604,122 @@ class BudgetController(object):
 
         return order
 
+    @staticmethod
+    def _cell_center_grid(
+        image_shape: Tuple[int, int],
+        count: int,
+        margin: float,
+    ) -> List[Tuple[float, float]]:
+        """Build a deterministic near-aspect-ratio grid over the usable image area."""
+        if count <= 0:
+            return []
+        h, w = image_shape
+        usable_w = w - 2.0 * margin
+        usable_h = h - 2.0 * margin
+        if usable_w <= 0 or usable_h <= 0:
+            return []
+        aspect = usable_w / usable_h
+        ny = max(1, int(round(math.sqrt(count / max(aspect, 1e-8)))))
+        nx = max(1, int(math.ceil(count / ny)))
+        xs = np.linspace(
+            margin + 0.5 * usable_w / nx,
+            w - margin - 0.5 * usable_w / nx,
+            nx,
+            dtype=np.float64,
+        )
+        ys = np.linspace(
+            margin + 0.5 * usable_h / ny,
+            h - margin - 0.5 * usable_h / ny,
+            ny,
+            dtype=np.float64,
+        )
+        grid_x, grid_y = np.meshgrid(xs, ys)
+        all_points = np.column_stack([grid_x.ravel(), grid_y.ravel()])
+        if len(all_points) > count:
+            keep = np.linspace(0, len(all_points) - 1, count, dtype=np.int64)
+            all_points = all_points[keep]
+        return [tuple(map(float, point)) for point in all_points]
+
+    def _build_high_budget_uniform_branch(
+        self,
+        image_shape: Tuple[int, int],
+        uniform_budget: int,
+        already_selected: List[FinalQuery],
+    ) -> Tuple[List[FinalQuery], dict]:
+        """Linear-time uniform construction for B4096-scale experiments.
+
+        A target-sized cell-centre grid avoids the near-3px spacing produced by the
+        oversampled FPS lattice on small images.  If weighted points occupy some cells,
+        progressively denser grids provide deterministic alternatives.  A spatial hash
+        enforces the configured dedup radius without quadratic pairwise scans.
+        """
+        margin = self.uniform_config.border_margin_px
+        radius = self.budget_config.global_dedup_radius_px
+        cell_size = max(radius, 1e-8)
+        buckets: Dict[Tuple[int, int], List[Tuple[float, float]]] = {}
+
+        def bucket_key(x: float, y: float) -> Tuple[int, int]:
+            return int(math.floor(x / cell_size)), int(math.floor(y / cell_size))
+
+        def insert(x: float, y: float) -> None:
+            buckets.setdefault(bucket_key(x, y), []).append((x, y))
+
+        def too_close(x: float, y: float) -> bool:
+            if radius <= 0:
+                return False
+            bx, by = bucket_key(x, y)
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    for px, py in buckets.get((bx + dx, by + dy), []):
+                        if math.hypot(x - px, y - py) < radius:
+                            return True
+            return False
+
+        for query in already_selected:
+            insert(query.x, query.y)
+
+        sampled: List[Tuple[float, float]] = []
+        generated_count = 0
+        for multiplier in (1, 2, 4):
+            candidates = self._cell_center_grid(
+                image_shape,
+                uniform_budget * multiplier,
+                margin,
+            )
+            generated_count += len(candidates)
+            for x, y in candidates:
+                if too_close(x, y):
+                    continue
+                insert(x, y)
+                sampled.append((x, y))
+                if len(sampled) >= uniform_budget:
+                    queries = [
+                        FinalQuery(
+                            x=px,
+                            y=py,
+                            source="uniform",
+                            region_id=None,
+                            quality=0.0,
+                        )
+                        for px, py in sampled
+                    ]
+                    return queries, {
+                        "generated_count": generated_count,
+                        "leftover": [],
+                    }
+
+        queries = [
+            FinalQuery(
+                x=x,
+                y=y,
+                source="uniform",
+                region_id=None,
+                quality=0.0,
+            )
+            for x, y in sampled
+        ]
+        return queries, {"generated_count": generated_count, "leftover": []}
+
     def _build_uniform_branch(self, image_shape: Tuple[int, int], uniform_budget: int, already_selected: List[FinalQuery]) -> Tuple[List[FinalQuery], dict]:
         """
         already_selected: Wavelet Branch로 이미 채운 점들 위에 또다시 중복으로 배치하지 않도록 방지한다.
@@ -626,6 +746,16 @@ class BudgetController(object):
             # 이미지가 margin*2보다 작아서 uniform을 깔 영역 자체가 없음 (spacing_px=0이면
             # np.arange(step=0)이 죽는다) -- 이 경우 uniform 후보 없이 그냥 빈 걸로 반환.
             return [], {"generated_count": 0, "leftover": []}
+
+        # Preserve the frozen legacy implementation for B128--B1024, but avoid its
+        # quadratic full-FPS ordering and near-3px lattice artefact at B4096 scale.
+        if uniform_budget >= 2048:
+            return self._build_high_budget_uniform_branch(
+                image_shape,
+                uniform_budget,
+                already_selected,
+            )
+
         spacing_px = math.sqrt(area / target_dense_count) if target_dense_count > 0 else margin
 
         x_edges = np.arange(xmin, xmax, spacing_px)
@@ -725,10 +855,15 @@ class BudgetController(object):
         # 정책), 그 안에서는 quality 내림차순으로 정렬한다 -- dedup이 "먼저 온 것이 이기는"
         # greedy라, 이 정렬 순서 자체가 "겹치면 점수가 높은 쪽만 남긴다"(절차 5)를 구현하는
         # 방법이 된다. deterministic_tie_break와 같은 이유로 y, x를 tie-break로 추가.
+        # weighted는 quality 우선순위를 유지한다. uniform은 _build_uniform_branch에서 이미
+        # 결정론적 FPS 순서(앞 prefix일수록 더 고르게 분산됨)로 만들어졌으므로 그 순서를
+        # 그대로 보존해야 한다. 예전처럼 weighted+uniform 전체를 (y, x)로 다시 정렬하면
+        # uniform의 FPS 순서가 사라져 B4096 같은 고밀도 설정에서 인접점이 먼저 몰리고,
+        # global dedup 뒤 exact budget을 채우지 못하는 문제가 생긴다.
         ordered = sorted(
-            weighted + uniform,
-            key=lambda p: (0 if p.source == "weighted" else 1, -p.quality, p.y, p.x),
-        )
+            weighted,
+            key=lambda p: (-p.quality, p.y, p.x),
+        ) + list(uniform)
 
         def too_close(fq: FinalQuery, pool: List[FinalQuery]) -> bool:
             return any(math.hypot(fq.x - s.x, fq.y - s.y) < dedup_px for s in pool)
@@ -766,6 +901,68 @@ class BudgetController(object):
 
         return selected, dedup_removed_count, uniform_backfill_count, region_backfill_count
 
+    @staticmethod
+    def _exact_budget_backfill(
+        image_shape: Tuple[int, int],
+        selected: List[FinalQuery],
+        missing: int,
+    ) -> List[FinalQuery]:
+        """Return deterministic unique in-bounds points for a final budget shortfall.
+
+        Normal allocation and both leftover pools always run first with the configured
+        global dedup radius.  This fallback is used only when those principled paths
+        cannot satisfy the hard SAM query-count contract.  It relaxes the distance
+        constraint but never emits an exact coordinate duplicate, and records the
+        relaxation in FinalQuery metadata and BudgetAllocationDiagnostic.
+        """
+        if missing <= 0:
+            return []
+
+        h, w = image_shape
+        if h <= 0 or w <= 0:
+            return []
+
+        def key(x: float, y: float) -> Tuple[float, float]:
+            return round(float(x), 7), round(float(y), 7)
+
+        occupied = {key(query.x, query.y) for query in selected}
+        fallback: List[FinalQuery] = []
+        target_total = len(selected) + missing
+        aspect = w / max(h, 1)
+
+        # Increasingly dense cell-centre grids keep the fallback deterministic while
+        # avoiding exact collisions with coordinates produced by earlier lattices.
+        for multiplier in (1, 2, 4, 8):
+            candidate_count = max(target_total * multiplier, missing)
+            ny = max(1, int(math.ceil(math.sqrt(candidate_count / max(aspect, 1e-8)))))
+            nx = max(1, int(math.ceil(candidate_count / ny)))
+            xs = np.linspace(0.5 * w / nx, w - 0.5 * w / nx, nx, dtype=np.float64)
+            ys = np.linspace(0.5 * h / ny, h - 0.5 * h / ny, ny, dtype=np.float64)
+            for y in ys:
+                for x in xs:
+                    coordinate = key(x, y)
+                    if coordinate in occupied:
+                        continue
+                    occupied.add(coordinate)
+                    fallback.append(
+                        FinalQuery(
+                            x=float(x),
+                            y=float(y),
+                            source="backfill",
+                            region_id=None,
+                            quality=0.0,
+                            source_stage=None,
+                            metadata={
+                                "fallback_reason": "exact_budget_contract",
+                                "global_dedup_radius_relaxed": True,
+                            },
+                        )
+                    )
+                    if len(fallback) >= missing:
+                        return fallback
+
+        return fallback
+
 
     def allocate(self, regions: List[RegionCandidatePool], image_shape: Tuple[int, int]) -> Tuple[List[FinalQuery], BudgetAllocationDiagnostic]:
         self._validate_regions(regions)
@@ -799,6 +996,14 @@ class BudgetController(object):
         )
         weighted_internal_dedup_removed_count = len(weighted_internal_removed)
 
+        exact_budget_fallback = self._exact_budget_backfill(
+            image_shape,
+            final_queries,
+            self.budget_config.total_budget - len(final_queries),
+        )
+        final_queries.extend(exact_budget_fallback)
+        exact_budget_fallback_count = len(exact_budget_fallback)
+
         # 방어: 여기까지 왔는데도(예: 우연히 통과한 중복 region_id 등) total_budget을 넘기면
         # quality 우선순위(이미 정렬된 순서)를 유지한 채로 잘라서 출력 계약을 강제한다.
         if len(final_queries) > self.budget_config.total_budget:
@@ -823,6 +1028,7 @@ class BudgetController(object):
             region_backfill_count=region_backfill_count,
             backfill_count=uniform_backfill_count + region_backfill_count,
             final_shortfall=final_shortfall,
+            exact_budget_fallback_count=exact_budget_fallback_count,
         )
 
         return final_queries, diagnostic

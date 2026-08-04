@@ -43,9 +43,12 @@ from evaluate_budget_controller_with_sam import (  # noqa: E402
     PrebudgetResult,
     ResponseOperator,
     allocate_queries,
+    build_dense_grid_queries,
     build_pools_once,
     final_queries_to_points,
     get_variants,
+    is_dense_grid_variant,
+    make_dense_grid_diagnostic,
     read_image_shape,
     serialize_final_queries,
 )
@@ -513,11 +516,21 @@ def main() -> None:
             )
 
         for variant in required:
-            final_queries, diagnostic = allocate_queries(
-                prebudget.pools,
-                prebudget.img_shape,
-                variant,
-            )
+            if is_dense_grid_variant(variant):
+                final_queries = build_dense_grid_queries(
+                    prebudget.img_shape,
+                    variant.total_budget,
+                )
+                diagnostic = make_dense_grid_diagnostic(
+                    variant.total_budget,
+                    len(final_queries),
+                )
+            else:
+                final_queries, diagnostic = allocate_queries(
+                    prebudget.pools,
+                    prebudget.img_shape,
+                    variant,
+                )
             points = final_queries_to_points(final_queries, prebudget.img_shape)
             if points.shape[0] != variant.total_budget:
                 raise RuntimeError(
