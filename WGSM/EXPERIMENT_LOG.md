@@ -10797,3 +10797,93 @@ Uniform 대비 delta:
 - Generation contract: `contract_validation.json`
 - Bbox-area recall: `recall_bbox_area/`
 - Annotation-area recall: `recall_annotation_area/`
+
+---
+
+## 2026-08-06 — Full Minival B4096 u0.9375 final proposal-recall evaluation
+
+### 1. Question
+
+Does the conservative WGSM policy (`Hybrid-M32-raw-u0.9375`) improve class-agnostic SAM proposal recall over Uniform under the full official Minival B4096 protocol?
+
+### 2. Setup
+
+- Run directory: `SAM evaluation/minival_proposal_protocol/minival_full_b4096_u09375_v1`
+- Dataset/GT: `data/annotations/lvis_v1_minival.json`
+- GT boxes: 50,672
+- Proposal images: 4,809 official Minival images
+- Mode: `custom_amg`
+- Point budget: 4096 points/image
+- Variants:
+  - `Uniform-B4096`
+  - `WGSM-u0.9375-B4096`
+- SAM/proposal filters:
+  - `crop_n_layers=0`
+  - `pred_iou_thresh=0.50`
+  - `stability_thresh=0.75`
+  - `gen_nms_thresh=0.70`
+  - `within_crop_iou=0.70`
+- Metric: class-agnostic proposal Recall@IoU≥0.50
+- Main size split: bbox-area
+- Auxiliary size split: annotation-area
+
+The generation step completed all 4,809 images. The automatic evaluation initially failed because the runner used the old evaluator CLI format (`--proposal PATH`) rather than the required `--proposal NAME=PATH`; manual evaluation was rerun with the correct syntax.
+
+### 3. bbox-area Recall@0.50
+
+| Method | Proposals | Proposals/image | Overall | Rare | Common | Frequent | Small | Medium | Large |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Uniform-B4096 | 538,003 | 107.60 | 66.86% | 77.25% | 66.92% | 66.80% | 45.83% | 82.90% | 93.05% |
+| WGSM-u0.9375-B4096 | 542,997 | 108.60 | 66.97% | 78.43% | 67.35% | 66.89% | 45.91% | 83.01% | 93.23% |
+
+Uniform 대비 delta:
+
+| Metric | Delta |
+|---|---:|
+| Proposal count | +4,994 (+0.93%) |
+| Overall | +0.11%p |
+| Rare | +1.18%p |
+| Common | +0.43%p |
+| Frequent | +0.08%p |
+| Small | +0.09%p |
+| Medium | +0.11%p |
+| Large | +0.18%p |
+
+### 4. annotation-area Recall@0.50
+
+| Method | Overall | Small | Medium | Large |
+|---|---:|---:|---:|---:|
+| Uniform-B4096 | 66.86% | 51.50% | 88.63% | 94.59% |
+| WGSM-u0.9375-B4096 | 66.97% | 51.59% | 88.77% | 94.72% |
+
+Uniform 대비 delta:
+
+| Metric | Delta |
+|---|---:|
+| Overall | +0.11%p |
+| Small | +0.09%p |
+| Medium | +0.15%p |
+| Large | +0.13%p |
+
+### 5. Interpretation
+
+Full Minival에서도 `WGSM-u0.9375-B4096`이 Uniform보다 모든 주요 bbox bucket에서 약간 높았지만, effect size는 매우 작다.
+
+가장 중요한 비교:
+
+| Setting | Small delta vs Uniform | Proposal delta |
+|---|---:|---:|
+| B4096 held-out 500 | +1.08%p | +1.43% |
+| B4096 full Minival | +0.09%p | +0.93% |
+
+따라서 최종 해석은 다음과 같다.
+
+1. 500장 held-out result는 좋은 positive transfer signal이었다.
+2. 그러나 full Minival에서는 그 개선폭이 크게 줄어 strong improvement claim은 어렵다.
+3. Conservative WGSM `u0.9375`는 full Minival에서 Uniform과 거의 동률이며, 아주 약한 positive trend를 보인다.
+4. 논문/발표에서는 `u0.9375`를 “large gain”으로 주장하기보다, aggressive wavelet guidance의 실패를 진단하고 conservative wavelet bias가 Uniform coverage를 해치지 않는다는 방향으로 정직하게 제시하는 것이 안전하다.
+
+### 6. Result artifacts
+
+- `SAM evaluation/minival_proposal_protocol/minival_full_b4096_u09375_v1/recall_full_bbox_area/minival_proposal_recall_by_threshold.csv`
+- `SAM evaluation/minival_proposal_protocol/minival_full_b4096_u09375_v1/recall_full_annotation_area/minival_proposal_recall_by_threshold.csv`

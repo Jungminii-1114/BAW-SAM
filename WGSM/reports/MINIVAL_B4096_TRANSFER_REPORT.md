@@ -30,7 +30,7 @@ Uniform 대비 `WGSM-u0.9375-B4096`의 변화량은 다음과 같다.
 
 해석: 이 결과는 “더 많은 proposal을 무작정 써서 recall을 올린 것”이라기보다, 거의 같은 proposal/image 범위에서 small-object recall을 소폭 개선한 결과다. 특히 supervisor baseline의 핵심 약점이 small object였다는 점에서, 발표/보고용으로 가장 의미 있는 완료 실험이다.
 
-단, 이 결과는 아직 official full Minival 4,809장 전체가 아니라 held-out 500장 결과다. full B4096 Minival run은 별도로 진행/재개 중이므로, 최종 논문형 결론은 full run 완료 후 업데이트해야 한다.
+이후 official full Minival B4096 평가까지 완료했다. Full Minival에서도 `WGSM-u0.9375-B4096`은 Uniform보다 약간 높은 recall을 보였지만, held-out 500장에서 관측된 개선폭보다는 훨씬 작았다. 따라서 최종 해석은 “강한 성능 향상”이 아니라, **동일 B4096 조건에서 거의 동률이며 very small positive trend가 유지됨**에 가깝다.
 
 ## 2. Why this experiment matters
 
@@ -187,31 +187,93 @@ The held-out 500 Uniform-B4096 result is close in overall and small recall:
 | Uniform-B4096 held-out 500 | 116.19 | 70.53% | 48.28% | 87.10% | 95.88% |
 | WGSM-u0.9375-B4096 held-out 500 | 117.85 | 71.24% | 49.36% | 87.63% | 95.98% |
 
-This makes the B4096 held-out result suitable as a near-production controlled comparison, but not yet a replacement for the full official Minival final result.
+This makes the B4096 held-out result suitable as a near-production controlled comparison. However, the full official Minival result below shows that the stronger held-out improvement shrinks substantially at full scale.
 
-## 8. Limitations
+## 8. Full official Minival B4096 result
 
-1. The experiment uses a 500-image held-out subset, not the full 4,809-image official Minival set.
-2. The result is proposal recall only. It does not include VLM labeling, CLIP-LVIS mapping, postprocessing for final detection AP, or category-conditioned LVISEval.
-3. The improvement is modest. Statistical confirmation should use paired bootstrap on per-image or per-GT recovered indicators.
-4. The proposal count is slightly higher for WGSM-u0.9375. It remains close enough for a fair budget-level comparison, but final reporting should show both recall and proposal count.
-5. Full B4096 Minival evaluation is still required before making a final paper-level claim.
+After the held-out 500-image transfer experiment, we completed the full official Minival B4096 evaluation for `Uniform-B4096` and `WGSM-u0.9375-B4096`.
 
-## 9. Recommended presentation claim
+Run directory:
+
+`WGSM/SAM evaluation/minival_proposal_protocol/minival_full_b4096_u09375_v1`
+
+Artifacts:
+
+- `recall_full_bbox_area/minival_proposal_recall_by_threshold.csv`
+- `recall_full_annotation_area/minival_proposal_recall_by_threshold.csv`
+- `minival_full_b4096_u09375_v1_part00000_custom_amg.summary.json`
+
+### 8.1 Full Minival bbox-area Recall@0.50
+
+| Method | Proposals | Proposals / image | Overall | Rare | Common | Frequent | Small | Medium | Large |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Uniform-B4096 | 538,003 | 107.60 | 66.86% | 77.25% | 66.92% | 66.80% | 45.83% | 82.90% | 93.05% |
+| WGSM-u0.9375-B4096 | 542,997 | 108.60 | 66.97% | 78.43% | 67.35% | 66.89% | 45.91% | 83.01% | 93.23% |
+
+Delta vs Uniform:
+
+| Metric | Delta |
+|---|---:|
+| Proposal count | +4,994 (+0.93%) |
+| Overall Recall | +0.11%p |
+| Rare Recall | +1.18%p |
+| Common Recall | +0.43%p |
+| Frequent Recall | +0.08%p |
+| Small Recall | +0.09%p |
+| Medium Recall | +0.11%p |
+| Large Recall | +0.18%p |
+
+### 8.2 Full Minival annotation-area Recall@0.50
+
+| Method | Overall | Small | Medium | Large |
+|---|---:|---:|---:|---:|
+| Uniform-B4096 | 66.86% | 51.50% | 88.63% | 94.59% |
+| WGSM-u0.9375-B4096 | 66.97% | 51.59% | 88.77% | 94.72% |
+
+Delta vs Uniform:
+
+| Metric | Delta |
+|---|---:|
+| Overall Recall | +0.11%p |
+| Small Recall | +0.09%p |
+| Medium Recall | +0.15%p |
+| Large Recall | +0.13%p |
+
+### 8.3 Full Minival interpretation
+
+The full Minival result is positive but much smaller than the held-out 500-image result. The held-out split showed `Small +1.08%p`, whereas full Minival shows only `Small +0.09%p` under bbox-area buckets.
+
+This changes the safest conclusion:
+
+- The held-out 500 result remains a useful positive transfer signal.
+- The full Minival result does not support a strong claim that WGSM substantially improves small-object recall at B4096.
+- However, WGSM-u0.9375 remains essentially proposal-count matched and does not degrade recall; it gives a very small positive trend across overall, small, medium, and large recall.
+- The most defensible paper claim is that **conservative wavelet guidance is comparable to Uniform at full Minival scale, with a weak positive trend, while stronger subset gains require further validation or improved interiorized prompting.**
+
+This result reinforces the design lesson from the diagnostics: wavelet guidance should be used conservatively, and future improvements should focus on reducing boundary-biased prompts and redundant region coverage.
+
+## 9. Limitations
+
+1. The held-out 500-image result is stronger than the full Minival result; it should be reported as a subset transfer signal, not the final headline.
+2. The full Minival improvement is very small: bbox-area Small Recall improves by only +0.09%p.
+3. The result is proposal recall only. It does not include VLM labeling, CLIP-LVIS mapping, postprocessing for final detection AP, or category-conditioned LVISEval.
+4. Statistical confirmation should use paired bootstrap on per-image or per-GT recovered indicators.
+5. The proposal count is slightly higher for WGSM-u0.9375 (+0.93% on full Minival), so final reporting should always show both recall and proposal count.
+
+## 10. Recommended presentation claim
 
 Safe version:
 
 > Under a production-like 4096-point SAM proposal budget, our conservative WGSM policy (`u=0.9375`) improved small-object proposal recall from 48.28% to 49.36% on a 500-image held-out Minival split, with only a 1.43% increase in proposal count. This suggests that wavelet-guided prompting can add useful small-object coverage when it is used conservatively rather than replacing the uniform grid.
 
-Stronger version, only after full Minival confirmation:
+Full-Minival version:
 
-> On official LVIS Minival under the same B4096 proposal-generation protocol, WGSM improves small-object class-agnostic proposal recall at nearly the same proposal budget.
+> On full LVIS Minival under the same B4096 proposal-generation protocol, conservative WGSM (`u=0.9375`) is nearly tied with Uniform and shows a very small positive trend: Overall Recall improves from 66.86% to 66.97%, and Small Recall improves from 45.83% to 45.91%, with a 0.93% increase in proposal count. This indicates that the held-out subset gain does not scale into a large full-Minival improvement, but the conservative wavelet bias also does not harm proposal recall.
 
-## 10. Next actions
+## 11. Next actions
 
-1. Finish full Minival B4096 run for Uniform-B4096 vs WGSM-u0.9375-B4096.
-2. Evaluate full result with both bbox-area and annotation-area size buckets.
-3. Run paired bootstrap for Uniform vs WGSM-u0.9375 on full Minival.
-4. If full result confirms the 500-image trend, promote `u0.9375` as the main production-budget WGSM variant.
-5. If full result is flat or negative, report the 500-image result as a promising but non-final transfer signal and focus the paper story on proposal-efficiency/budget-curve diagnostics.
-
+1. Run paired bootstrap for Uniform-B4096 vs WGSM-u0.9375-B4096 on full Minival.
+2. Update the presentation to distinguish the stronger held-out 500 result from the much smaller full-Minival trend.
+3. Keep `u0.9375` as the safest conservative WGSM setting, but do not claim a large full-Minival gain.
+4. Prioritize future method work on interiorized prompts, H2 correction, and redundancy reduction.
+5. Use proposal recall as the localization analysis and keep VLM/open-ended AP as a separate downstream evaluation.
