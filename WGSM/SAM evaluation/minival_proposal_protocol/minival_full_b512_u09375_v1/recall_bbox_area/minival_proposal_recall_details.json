@@ -1,0 +1,279 @@
+{
+  "gt": "/mnt/nvme1/Jungmin/data/annotations/lvis_v1_minival.json",
+  "iou_threshold": 0.5,
+  "size_area_source": "bbox",
+  "gt_selection": {
+    "start_index": 0,
+    "max_images": null,
+    "evaluation_image_ids_from": "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival_full_b512_u09375_v1/minival_full_b512_u09375_v1_UniformOnly-128_part00000_custom_amg.jsonl",
+    "selected_images": 4809,
+    "selected_annotations": 48894,
+    "selection_missing_gt_policy": "error",
+    "selection_requested_images": 4809,
+    "selection_ids_absent_from_gt_count": 0,
+    "selection_ids_absent_from_gt": []
+  },
+  "score_thresholds": [
+    0.5,
+    0.6,
+    0.7,
+    0.75,
+    0.8,
+    0.85,
+    0.9
+  ],
+  "proposal_image_denominator": 4809,
+  "proposal_count_scope": "selected_gt",
+  "results": [
+    {
+      "method": "UniformOnly-128",
+      "score_threshold": 0.5,
+      "proposal_count": 284743,
+      "overall": 0.529840062175318,
+      "rare": 0.6088709677419355,
+      "common": 0.5344115622849277,
+      "frequent": 0.5291211193703542,
+      "small": 0.2137366099558916,
+      "medium": 0.7632127296836522,
+      "large": 0.9436878512753999,
+      "proposals_per_gt_image": 59.2104387606571,
+      "proposals_per_dataset_image": 59.2104387606571
+    },
+    {
+      "method": "UniformOnly-128",
+      "score_threshold": 0.6,
+      "proposal_count": 249371,
+      "overall": 0.5083854869718166,
+      "rare": 0.5887096774193549,
+      "common": 0.5189263592567103,
+      "frequent": 0.5072802798425885,
+      "small": 0.19836168872085697,
+      "medium": 0.7315779503693881,
+      "large": 0.9240164288802422,
+      "proposals_per_gt_image": 51.85506342274901,
+      "proposals_per_dataset_image": 51.85506342274901
+    },
+    {
+      "method": "UniformOnly-128",
+      "score_threshold": 0.7,
+      "proposal_count": 212780,
+      "overall": 0.4808156420010635,
+      "rare": 0.5766129032258065,
+      "common": 0.49621472814865797,
+      "frequent": 0.47931788369042416,
+      "small": 0.17903801722327242,
+      "medium": 0.6914188293237356,
+      "large": 0.896779074794639,
+      "proposals_per_gt_image": 44.24620503223123,
+      "proposals_per_dataset_image": 44.24620503223123
+    },
+    {
+      "method": "UniformOnly-128",
+      "score_threshold": 0.75,
+      "proposal_count": 192007,
+      "overall": 0.46140630752239536,
+      "rare": 0.5725806451612904,
+      "common": 0.4769442532690984,
+      "frequent": 0.459816353301268,
+      "small": 0.16488132745221593,
+      "medium": 0.6624360674370146,
+      "large": 0.8802421098140942,
+      "proposals_per_gt_image": 39.92659596589728,
+      "proposals_per_dataset_image": 39.92659596589728
+    },
+    {
+      "method": "UniformOnly-128",
+      "score_threshold": 0.8,
+      "proposal_count": 167696,
+      "overall": 0.43434777273285063,
+      "rare": 0.5403225806451613,
+      "common": 0.45010323468685476,
+      "frequent": 0.43277219064276345,
+      "small": 0.14400336063852132,
+      "medium": 0.622466376207615,
+      "large": 0.8593817552961522,
+      "proposals_per_gt_image": 34.871283011021,
+      "proposals_per_dataset_image": 34.871283011021
+    },
+    {
+      "method": "UniformOnly-128",
+      "score_threshold": 0.85,
+      "proposal_count": 137406,
+      "overall": 0.39160224158383444,
+      "rare": 0.4838709677419355,
+      "common": 0.4026152787336545,
+      "frequent": 0.3904022737210319,
+      "small": 0.11316950220541903,
+      "medium": 0.5605228262928585,
+      "large": 0.8188499783830523,
+      "proposals_per_gt_image": 28.57267623206488,
+      "proposals_per_dataset_image": 28.57267623206488
+    },
+    {
+      "method": "UniformOnly-128",
+      "score_threshold": 0.9,
+      "proposal_count": 96628,
+      "overall": 0.31498752403157854,
+      "rare": 0.39919354838709675,
+      "common": 0.3179628355127323,
+      "frequent": 0.31434193266287713,
+      "small": 0.06452425960932577,
+      "medium": 0.4404243227884069,
+      "large": 0.7447038478166883,
+      "proposals_per_gt_image": 20.09315866084425,
+      "proposals_per_dataset_image": 20.09315866084425
+    },
+    {
+      "method": "Hybrid-M32-raw-u0.9375",
+      "score_threshold": 0.5,
+      "proposal_count": 285729,
+      "overall": 0.5310467542029697,
+      "rare": 0.6129032258064516,
+      "common": 0.5237439779766001,
+      "frequent": 0.5310668998688238,
+      "small": 0.21907162360848562,
+      "medium": 0.7600555660794343,
+      "large": 0.9417423259835711,
+      "proposals_per_gt_image": 59.4154709918902,
+      "proposals_per_dataset_image": 59.4154709918902
+    },
+    {
+      "method": "Hybrid-M32-raw-u0.9375",
+      "score_threshold": 0.6,
+      "proposal_count": 250217,
+      "overall": 0.5086104634515483,
+      "rare": 0.6088709677419355,
+      "common": 0.5089470061940812,
+      "frequent": 0.5080454744206384,
+      "small": 0.2039067422810334,
+      "medium": 0.7258950558817958,
+      "large": 0.9206658019887591,
+      "proposals_per_gt_image": 52.03098357246829,
+      "proposals_per_dataset_image": 52.03098357246829
+    },
+    {
+      "method": "Hybrid-M32-raw-u0.9375",
+      "score_threshold": 0.7,
+      "proposal_count": 213014,
+      "overall": 0.48052930829958684,
+      "rare": 0.592741935483871,
+      "common": 0.4907088781830695,
+      "frequent": 0.47927415828596415,
+      "small": 0.1840369670237345,
+      "medium": 0.6840310664898656,
+      "large": 0.8950497189796801,
+      "proposals_per_gt_image": 44.294863797047206,
+      "proposals_per_dataset_image": 44.294863797047206
+    },
+    {
+      "method": "Hybrid-M32-raw-u0.9375",
+      "score_threshold": 0.75,
+      "proposal_count": 192295,
+      "overall": 0.46146766474414036,
+      "rare": 0.5887096774193549,
+      "common": 0.4748795595320027,
+      "frequent": 0.45992566681241803,
+      "small": 0.16895610165931527,
+      "medium": 0.6583317547515313,
+      "large": 0.8771076523994812,
+      "proposals_per_gt_image": 39.98648367644001,
+      "proposals_per_dataset_image": 39.98648367644001
+    },
+    {
+      "method": "Hybrid-M32-raw-u0.9375",
+      "score_threshold": 0.8,
+      "proposal_count": 167932,
+      "overall": 0.4359839653127173,
+      "rare": 0.5685483870967742,
+      "common": 0.45354439091534754,
+      "frequent": 0.4341495408832532,
+      "small": 0.1490443184204999,
+      "medium": 0.621582370398434,
+      "large": 0.8565715520968439,
+      "proposals_per_gt_image": 34.920357662715745,
+      "proposals_per_dataset_image": 34.920357662715745
+    },
+    {
+      "method": "Hybrid-M32-raw-u0.9375",
+      "score_threshold": 0.85,
+      "proposal_count": 137529,
+      "overall": 0.3915408843620894,
+      "rare": 0.4959677419354839,
+      "common": 0.4026152787336545,
+      "frequent": 0.39027109750765193,
+      "small": 0.11627809283763915,
+      "medium": 0.5557239376144472,
+      "large": 0.8187418936446174,
+      "proposals_per_gt_image": 28.59825327510917,
+      "proposals_per_dataset_image": 28.59825327510917
+    },
+    {
+      "method": "Hybrid-M32-raw-u0.9375",
+      "score_threshold": 0.9,
+      "proposal_count": 96367,
+      "overall": 0.31605104920849186,
+      "rare": 0.3951612903225806,
+      "common": 0.31486579490708877,
+      "frequent": 0.31569742020113684,
+      "small": 0.0661625708884688,
+      "medium": 0.43972974679547894,
+      "large": 0.7472978815391267,
+      "proposals_per_gt_image": 20.0388854231649,
+      "proposals_per_dataset_image": 20.0388854231649
+    }
+  ],
+  "diagnostics": {
+    "UniformOnly-128": {
+      "loaded_proposal_count": 284743,
+      "proposal_count_on_selected_gt_images": 284743,
+      "proposal_count_outside_selected_gt_images": 0,
+      "loaded_proposal_image_count": 4809,
+      "proposal_image_count": 4809,
+      "gt_image_count": 4809,
+      "gt_count": 48894,
+      "gt_with_any_iou_match": 25906,
+      "gt_without_any_iou_match": 22988,
+      "gt_frequency_counts": {
+        "r": 248,
+        "c": 2906,
+        "f": 45740
+      },
+      "gt_size_counts": {
+        "small": 23805,
+        "medium": 15837,
+        "large": 9252
+      },
+      "size_area_source": "bbox",
+      "proposal_count_scope": "selected_gt",
+      "source_files": [
+        "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival_full_b512_u09375_v1/minival_full_b512_u09375_v1_UniformOnly-128_part00000_custom_amg.jsonl"
+      ]
+    },
+    "Hybrid-M32-raw-u0.9375": {
+      "loaded_proposal_count": 285729,
+      "proposal_count_on_selected_gt_images": 285729,
+      "proposal_count_outside_selected_gt_images": 0,
+      "loaded_proposal_image_count": 4809,
+      "proposal_image_count": 4809,
+      "gt_image_count": 4809,
+      "gt_count": 48894,
+      "gt_with_any_iou_match": 25965,
+      "gt_without_any_iou_match": 22929,
+      "gt_frequency_counts": {
+        "r": 248,
+        "c": 2906,
+        "f": 45740
+      },
+      "gt_size_counts": {
+        "small": 23805,
+        "medium": 15837,
+        "large": 9252
+      },
+      "size_area_source": "bbox",
+      "proposal_count_scope": "selected_gt",
+      "source_files": [
+        "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival_full_b512_u09375_v1/minival_full_b512_u09375_v1_Hybrid-M32-raw-u0.9375_part00000_custom_amg.jsonl"
+      ]
+    }
+  }
+}

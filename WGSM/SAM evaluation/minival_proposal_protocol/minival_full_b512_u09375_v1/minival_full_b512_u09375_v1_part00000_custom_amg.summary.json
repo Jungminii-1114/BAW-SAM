@@ -1,0 +1,52 @@
+{
+  "gt": "/mnt/nvme1/Jungmin/data/annotations/lvis_v1_minival.json",
+  "image_dir": "/mnt/nvme1/Jungmin/data/val2017",
+  "checkpoint": "/mnt/nvme1/Jungmin/sam2.1_l.pt",
+  "mode": "custom_amg",
+  "run_name": "minival_full_b512_u09375_v1",
+  "start_index": 0,
+  "selected_image_count": 4809,
+  "variants": {
+    "Hybrid-M32-raw-u0.9375": {
+      "output": "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival_full_b512_u09375_v1/minival_full_b512_u09375_v1_Hybrid-M32-raw-u0.9375_part00000_custom_amg.jsonl",
+      "settings": {
+        "total_budget": 512,
+        "uniform_fraction": 0.9375,
+        "max_active_regions": 32,
+        "stage_quality_normalization": "raw",
+        "disabled_stages": []
+      },
+      "completed_images": 4809,
+      "input_points": 2462208,
+      "output_proposals": 285729,
+      "sam_seconds": 3508.414886236191
+    },
+    "UniformOnly-128": {
+      "output": "/mnt/nvme1/Jungmin/WGSM/SAM evaluation/minival_proposal_protocol/minival_full_b512_u09375_v1/minival_full_b512_u09375_v1_UniformOnly-128_part00000_custom_amg.jsonl",
+      "settings": {
+        "total_budget": 512,
+        "uniform_fraction": 1.0,
+        "max_active_regions": null,
+        "stage_quality_normalization": "raw",
+        "disabled_stages": []
+      },
+      "completed_images": 4809,
+      "input_points": 2462208,
+      "output_proposals": 284743,
+      "sam_seconds": 3507.8199377059937
+    }
+  },
+  "sam_internal_settings": {
+    "production_points_stride": 64,
+    "points_batch_size": 128,
+    "crop_n_layers": 0,
+    "pred_iou_thresh": 0.5,
+    "stability_thresh": 0.75,
+    "gen_nms_thresh": 0.7,
+    "within_crop_iou_requested": 0.7,
+    "within_crop_iou_default": 0.7,
+    "within_crop_iou_effective": 0.7,
+    "inter_crop_nms_thresh": 0.7
+  },
+  "wgsm_postprocess_applied": false
+}
