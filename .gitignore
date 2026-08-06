@@ -18,3 +18,23 @@ Seher_code/
 *.pyc
 *.jsonl
 *.log
+
+# Local handoff notes and ad-hoc run artifacts.
+HANDOFF_PROMPT_*.md
+*_launcher.log
+*_queue.log
+*.pid
+*.before_*
+*.before_truncate
+*.before_dedup_*
+.queue.lock
+
+# Large model checkpoints and local datasets should stay outside git history.
+*.pt
+*.pth
+*.ckpt
+*.onnx
+
+# OS/editor noise.
+.DS_Store
+.ipynb_checkpoints/
