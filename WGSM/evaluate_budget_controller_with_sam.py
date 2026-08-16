@@ -68,6 +68,18 @@ from multiscale_response import (
     ResponseOperator,
     response_diagnostics_as_dict,
 )
+from interiorized_prompt import (
+    annotate_interiorization_options,
+    enforce_minimum_h2_queries,
+    materialize_selected_interiorization,
+    summarize_selected_interiorization,
+)
+from redundancy_aware_allocation import (
+    annotate_redundancy_options,
+    materialize_redundancy_policy,
+    summarize_selected_redundancy,
+)
+from fft_energy_prompting import allocate_fft_hybrid_queries
 
 
 IMAGE_DIR = os.path.join(_JUNGMIN_ROOT, "data", "val2017")
@@ -128,6 +140,21 @@ class VariantSpec:
     # quota allocation. The total point budget is still filled by the normal
     # BudgetController redistribution/backfill path.
     disabled_stages: tuple[str, ...] = ()
+    # Variant-local coordinate intervention. Alternative coordinates are
+    # precomputed from class-agnostic WGSM support without changing the shared
+    # pool; only the named variant materializes them before allocation.
+    interiorization_policy: Optional[str] = None
+    # Controlled H2 exposure.  At B=512/u=0.9375, 8 means one quarter of the
+    # 32 weighted slots while leaving all 480 uniform prompts untouched.
+    minimum_h2_queries: int = 0
+    # Variant-local region-score intervention. Candidate pools and the uniform
+    # safety branch remain unchanged; only quota allocation sees this score.
+    redundancy_policy: Optional[str] = None
+    global_candidate_diversity: bool = False
+    # Controlled signal-family baseline. Only the weighted branch is replaced
+    # by deterministic FFT high-frequency-energy maxima; BudgetController,
+    # uniform prompts, SAM and evaluation stay frozen.
+    fft_energy_baseline: bool = False
 
 VARIANTS = [
     VariantSpec(
@@ -200,6 +227,73 @@ VARIANTS = [
         uniform_fraction=0.9375,
         max_active_regions=32,
         stage_quality_normalization="raw",
+    ),
+    VariantSpec(
+        name="Hybrid-FFT-Energy-u0.9375",
+        uniform_fraction=0.9375,
+        max_active_regions=None,
+        stage_quality_normalization="raw",
+        fft_energy_baseline=True,
+    ),
+    # Support-proxy interiorization pilot. Phase 23F showed the strongest hit
+    # rate just inside the true segmentation boundary. These variants alter
+    # only shallow/outside H2 coordinates while freezing response, quotas,
+    # uniform fraction, point budget, SAM, and postprocessing. D3 is the
+    # conservative primary; D5 is a preregistered depth sensitivity check.
+    VariantSpec(
+        name="Hybrid-M32-raw-u0.9375-H2InteriorD3",
+        uniform_fraction=0.9375,
+        max_active_regions=32,
+        stage_quality_normalization="raw",
+        interiorization_policy="h2_support_d3",
+    ),
+    VariantSpec(
+        name="Hybrid-M32-raw-u0.9375-H2InteriorD5",
+        uniform_fraction=0.9375,
+        max_active_regions=32,
+        stage_quality_normalization="raw",
+        interiorization_policy="h2_support_d5",
+    ),
+    # Exact paired diagnostic: both arms force the same eight H2 identities;
+    # only the second arm changes their coordinates after selection.
+    VariantSpec(
+        name="Hybrid-M32-raw-u0.9375-H2Min8",
+        uniform_fraction=0.9375,
+        max_active_regions=32,
+        stage_quality_normalization="raw",
+        minimum_h2_queries=8,
+    ),
+    VariantSpec(
+        name="Hybrid-M32-raw-u0.9375-H2Min8-InteriorD3",
+        uniform_fraction=0.9375,
+        max_active_regions=32,
+        stage_quality_normalization="raw",
+        minimum_h2_queries=8,
+        interiorization_policy="h2_support_d3",
+    ),
+    # Region-overlap allocation experiment. High-score regions remain first;
+    # only later regions whose class-agnostic supports have IoU > 0.50 are
+    # softly downweighted, with a conservative score floor of 0.25.
+    VariantSpec(
+        name="Hybrid-M32-raw-u0.9375-RedundancyIoU",
+        uniform_fraction=0.9375,
+        max_active_regions=32,
+        stage_quality_normalization="raw",
+        redundancy_policy="support_iou_soft_v1",
+    ),
+    VariantSpec(
+        name="Hybrid-M32-raw-u0.9375-RedundancyContinuous",
+        uniform_fraction=0.9375,
+        max_active_regions=32,
+        stage_quality_normalization="raw",
+        redundancy_policy="support_iou_continuous_v2",
+    ),
+    VariantSpec(
+        name="Hybrid-M32-raw-u0.9375-GlobalCandidateDiversity",
+        uniform_fraction=0.9375,
+        max_active_regions=32,
+        stage_quality_normalization="raw",
+        global_candidate_diversity=True,
     ),
     # Phase 23H: does the H2Off gain (23F) and the u0.875 gain (23G) stack, or
     # do they capture the same opportunity-cost budget and cancel out?
@@ -341,6 +435,15 @@ def build_pools_once(
         img_shape,
     )
 
+    # Precompute alternative H2 coordinates once per image. Original pool
+    # coordinates remain untouched, so baseline and intervention variants use
+    # an identical candidate universe and differ only at materialization time.
+    pools, interiorization_diagnostic = annotate_interiorization_options(
+        pools,
+        regions,
+    )
+    pools, redundancy_diagnostic = annotate_redundancy_options(pools, regions)
+
     pipeline_diagnostic["candidates"] = {
         "H1": int(len(h1.candidates)),
         "H2": int(len(h2.candidates)),
@@ -348,6 +451,8 @@ def build_pools_once(
         "jittered_pool_total": int(sum(len(pool.candidates) for pool in pools)),
         "region_pool_count": int(len(pools)),
     }
+    pipeline_diagnostic["interiorization_precompute"] = interiorization_diagnostic
+    pipeline_diagnostic["redundancy_precompute"] = redundancy_diagnostic
 
     return PrebudgetResult(
         regions=regions,
@@ -379,6 +484,10 @@ def get_variants() -> list[VariantSpec]:
 
 def is_dense_grid_variant(variant: VariantSpec) -> bool:
     return variant.name == "DenseGrid-128"
+
+
+def is_fft_energy_variant(variant: VariantSpec) -> bool:
+    return bool(variant.fft_energy_baseline)
 
 
 def read_image_shape(image_path: str) -> tuple[int, int]:
@@ -483,7 +592,8 @@ def allocate_queries(pools: list[RegionCandidatePool],img_shape: tuple[int, int]
     qd_config = QualityDiversityConfig(
         stage_quality_normalization=StageQualityNormalization(
             variant.stage_quality_normalization
-        )
+        ),
+        global_diversity_across_regions=variant.global_candidate_diversity,
     )
 
     controller = BudgetController(
@@ -492,7 +602,13 @@ def allocate_queries(pools: list[RegionCandidatePool],img_shape: tuple[int, int]
         uniform_config=UniformBranchConfig(),
     )
 
-    effective_pools = pools
+    # Selection always sees original shared coordinates.  Interiorization is
+    # applied only after selection so diversity scoring cannot change candidate
+    # identity between paired variants.
+    effective_pools = materialize_redundancy_policy(
+        pools,
+        variant.redundancy_policy,
+    )
     if variant.disabled_stages:
         disabled = set(variant.disabled_stages)
         effective_pools = [
@@ -504,12 +620,44 @@ def allocate_queries(pools: list[RegionCandidatePool],img_shape: tuple[int, int]
                     if candidate.source_stage not in disabled
                 ],
             )
-            for pool in pools
+            for pool in effective_pools
         ]
 
     final_queries, diagnostic = controller.allocate(effective_pools, img_shape)
+    final_queries, _ = enforce_minimum_h2_queries(
+        final_queries,
+        effective_pools,
+        minimum_h2=variant.minimum_h2_queries,
+        dedup_radius_px=budget_config.global_dedup_radius_px,
+    )
+    final_queries = materialize_selected_interiorization(
+        final_queries,
+        variant.interiorization_policy,
+    )
 
     return final_queries, diagnostic
+
+
+def allocate_fft_energy_queries(
+    image_path: str,
+    img_shape: tuple[int, int],
+    variant: VariantSpec,
+) -> tuple[list[FinalQuery], BudgetAllocationDiagnostic, dict]:
+    """Allocate an FFT weighted branch under the frozen shared controller.
+
+    For B=512/u=0.9375 this constructs exactly 32 FFT candidates. The existing
+    controller then creates the same 480-point uniform safety branch used by
+    WGSM and enforces the exact total-budget invariant.
+    """
+    if not is_fft_energy_variant(variant):
+        raise ValueError(f"Not an FFT-energy variant: {variant.name}")
+
+    return allocate_fft_hybrid_queries(
+        image_path=image_path,
+        img_shape=img_shape,
+        total_budget=variant.total_budget,
+        uniform_fraction=variant.uniform_fraction,
+    )
 
 
 def final_queries_to_points(final_queries: list[FinalQuery], img_shape: tuple[int, int]) -> np.ndarray:
@@ -685,6 +833,10 @@ def count_duplicate_mask_pairs(
     masks_bool: np.ndarray,
     iou_thresh: float = 0.98,
 ) -> int:
+    # Reporting-only O(N^2 * H * W) statistic.  The actual masks and all
+    # downstream proposal filtering are unchanged when this is skipped.
+    if os.environ.get("WGSM_SKIP_DUP_PAIR_DIAGNOSTIC", "0") == "1":
+        return -1
     n = masks_bool.shape[0]
     if n <= 1:
         return 0
@@ -1009,7 +1161,12 @@ def main():
     if not variants:
         raise ValueError(f"No variants selected from args.variants={args.variants!r}")
 
-    dense_grid_only = all(is_dense_grid_variant(v) for v in variants)
+    bypass_wgsm_pipeline = all(
+        is_dense_grid_variant(v)
+        or is_fft_energy_variant(v)
+        or v.name == "UniformOnly-128"
+        for v in variants
+    )
 
     output_dir = resolve_run_output_dir(args.output_dir, args.run_name, args.no_run_subdir)
     os.makedirs(output_dir, exist_ok=True)
@@ -1030,15 +1187,18 @@ def main():
 
         pipeline_start = time.time()
         try:
-            if dense_grid_only:
+            if bypass_wgsm_pipeline:
                 prebudget = PrebudgetResult(
                     regions=[],
                     pools=[],
                     img_shape=read_image_shape(image_path),
                     pipeline_diagnostic={
                         "response": {
-                            "operator": "bypassed_dense_grid",
-                            "reason": "DenseGrid-128 does not use the WGSM response pipeline",
+                            "operator": "bypassed_non_wgsm_variants",
+                            "reason": (
+                                "Selected variants use only image-space dense/uniform or "
+                                "FFT-energy prompts and do not require the WGSM response pipeline"
+                            ),
                         }
                     },
                 )
@@ -1078,6 +1238,7 @@ def main():
             # variant마다 매번 초기화한다 -- loop 시작 전에 한 번만 두면 이전 variant의
             # score_stats가 이번 variant의 실패 원인과 무관하게 재사용되어 버린다.
             score_stats = summarize_scores(None)
+            fft_diagnostic = None
 
             try:
                 allocate_start = time.time()
@@ -1089,6 +1250,12 @@ def main():
                     diagnostic = make_dense_grid_diagnostic(
                         total_budget=variant.total_budget,
                         final_count=len(final_queries),
+                    )
+                elif is_fft_energy_variant(variant):
+                    final_queries, diagnostic, fft_diagnostic = allocate_fft_energy_queries(
+                        image_path,
+                        prebudget.img_shape,
+                        variant,
                     )
                 else:
                     final_queries, diagnostic = allocate_queries(
@@ -1127,6 +1294,8 @@ def main():
                 source_counts = count_sources(final_queries)
                 stage_counts = count_source_stages(final_queries)
                 jitter_counts = count_jitter_seed_copy(final_queries)
+                interiorization_counts = summarize_selected_interiorization(final_queries)
+                redundancy_counts = summarize_selected_redundancy(final_queries)
 
                 smoke_report = {
                     "image": image,
@@ -1137,6 +1306,12 @@ def main():
                         "uniform_fraction": variant.uniform_fraction,
                         "max_active_regions": variant.max_active_regions,
                         "stage_quality_normalization": variant.stage_quality_normalization,
+                        "disabled_stages": list(variant.disabled_stages),
+                        "interiorization_policy": variant.interiorization_policy,
+                        "minimum_h2_queries": variant.minimum_h2_queries,
+                        "redundancy_policy": variant.redundancy_policy,
+                        "global_candidate_diversity": variant.global_candidate_diversity,
+                        "fft_energy_baseline": variant.fft_energy_baseline,
                     },
                     "checkpoint": checkpoint,
                     "response_operator": response_operator.value,
@@ -1152,6 +1327,9 @@ def main():
                     "source_counts": source_counts,
                     "stage_counts": stage_counts,
                     "jitter_counts": jitter_counts,
+                    "interiorization": interiorization_counts,
+                    "redundancy_allocation": redundancy_counts,
+                    "fft_energy": fft_diagnostic,
                     "query_order_contract": (
                         "final_queries[i] corresponds to masks.npz points[i], "
                         "masks[i], and scores[i] before postprocess; "
@@ -1194,8 +1372,47 @@ def main():
                     "H1": stage_counts.get("H1", 0),
                     "H2": stage_counts.get("H2", 0),
                     "H3": stage_counts.get("H3", 0),
+                    "FFT": stage_counts.get("FFT", 0),
                     "jit_seed": jitter_counts.get("jit_seed", 0),
                     "jit_copy": jitter_counts.get("jit_copy", 0),
+                    "interiorized_selected_count": interiorization_counts.get("selected_candidate_count", 0),
+                    "interiorized_moved_count": interiorization_counts.get("selected_moved_count", 0),
+                    "interiorized_mean_shift_px": interiorization_counts.get("selected_mean_shift_px", 0.0),
+                    "interiorized_mean_depth_before_px": interiorization_counts.get("selected_mean_depth_before_px", 0.0),
+                    "interiorized_mean_depth_after_px": interiorization_counts.get("selected_mean_depth_after_px", 0.0),
+                    "minimum_h2_target": variant.minimum_h2_queries,
+                    "minimum_h2_forced_count": sum(
+                        bool((query.metadata or {}).get("h2_min_forced", False))
+                        for query in final_queries
+                    ),
+                    "redundancy_selected_query_count": redundancy_counts.get("selected_query_count", 0),
+                    "redundancy_penalized_selected_query_count": redundancy_counts.get("penalized_selected_query_count", 0),
+                    "redundancy_selected_region_count": redundancy_counts.get("selected_region_count", 0),
+                    "redundancy_mean_selected_score_factor": redundancy_counts.get("mean_selected_score_factor", 1.0),
+                    "global_diversity_selected_count": sum(
+                        "global_candidate_diversity" in (query.metadata or {})
+                        for query in final_queries
+                    ),
+                    "global_diversity_mean_nearest_prior_px": float(np.mean([
+                        query.metadata["global_candidate_diversity"]["nearest_prior_weighted_px"]
+                        for query in final_queries
+                        if (query.metadata or {}).get("global_candidate_diversity", {}).get("nearest_prior_weighted_px") is not None
+                    ])) if any(
+                        (query.metadata or {}).get("global_candidate_diversity", {}).get("nearest_prior_weighted_px") is not None
+                        for query in final_queries
+                    ) else 0.0,
+                    "fft_requested_candidates": (
+                        fft_diagnostic.get("requested_candidates", 0)
+                        if fft_diagnostic else 0
+                    ),
+                    "fft_selected_candidates": (
+                        fft_diagnostic.get("selected_candidates", 0)
+                        if fft_diagnostic else 0
+                    ),
+                    "fft_energy_p95": (
+                        fft_diagnostic.get("energy_p95", 0.0)
+                        if fft_diagnostic else 0.0
+                    ),
                     "pipeline_sec": pipeline_sec,
                     "allocate_sec": allocate_sec,
                     "sam_sec": sam_time,

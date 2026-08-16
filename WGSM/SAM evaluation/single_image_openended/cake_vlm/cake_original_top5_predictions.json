@@ -1,0 +1,104 @@
+{
+  "info": {
+    "description": "VLM-labeled SAM proposals (red box prompt)",
+    "model": "Qwen/Qwen3-VL-4B-Instruct",
+    "run_name": "phase15_original_top5",
+    "prompt": "You are an expert object recognition system.\nThe image shows a scene with a red bounding box drawn on it.\n\nIdentify the single main object inside the red bounding box.\nReply with exactly one LVIS category label (e.g. 'banana', 'toothbrush', 'chair').\nIf you are unsure, reply with 'unknown'.\nDo not add any explanation, punctuation, or extra words.",
+    "fallback_prompt": null,
+    "verify_prompt": null,
+    "prompt_images": "full_scene_with_red_box",
+    "red_box_expand": 0.03,
+    "context_pad": 0.2,
+    "batch_size": 1,
+    "max_new_tokens": 12,
+    "input_file": "WGSM/SAM evaluation/single_image_openended/cake_vlm/cake_original_top5.json",
+    "date_created": "2026/08/15"
+  },
+  "predictions": [
+    {
+      "id": 1,
+      "image_id": 999999999999,
+      "file_name": "999999999999.jpg",
+      "height": 427,
+      "width": 640,
+      "bbox": [
+        0.0,
+        0.0,
+        640.0,
+        92.0
+      ],
+      "area": 28472.0,
+      "sam_score": 0.986109,
+      "vlm_label": "unknown",
+      "vlm_score": 0.9833
+    },
+    {
+      "id": 2,
+      "image_id": 999999999999,
+      "file_name": "999999999999.jpg",
+      "height": 427,
+      "width": 640,
+      "bbox": [
+        16.0,
+        175.0,
+        251.0,
+        188.0
+      ],
+      "area": 25024.0,
+      "sam_score": 0.979122,
+      "vlm_label": "cake",
+      "vlm_score": 0.9997
+    },
+    {
+      "id": 3,
+      "image_id": 999999999999,
+      "file_name": "999999999999.jpg",
+      "height": 427,
+      "width": 640,
+      "bbox": [
+        0.0,
+        0.0,
+        640.0,
+        93.0
+      ],
+      "area": 26097.0,
+      "sam_score": 0.974674,
+      "vlm_label": "unknown",
+      "vlm_score": 0.9968
+    },
+    {
+      "id": 4,
+      "image_id": 999999999999,
+      "file_name": "999999999999.jpg",
+      "height": 427,
+      "width": 640,
+      "bbox": [
+        0.0,
+        55.0,
+        640.0,
+        372.0
+      ],
+      "area": 64751.0,
+      "sam_score": 0.973208,
+      "vlm_label": "table",
+      "vlm_score": 0.774
+    },
+    {
+      "id": 5,
+      "image_id": 999999999999,
+      "file_name": "999999999999.jpg",
+      "height": 427,
+      "width": 640,
+      "bbox": [
+        290.0,
+        108.0,
+        203.0,
+        99.0
+      ],
+      "area": 12629.0,
+      "sam_score": 0.961918,
+      "vlm_label": "plate",
+      "vlm_score": 0.9838
+    }
+  ]
+}

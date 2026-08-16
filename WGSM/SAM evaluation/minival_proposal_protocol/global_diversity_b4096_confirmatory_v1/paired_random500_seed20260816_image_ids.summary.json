@@ -1,0 +1,20 @@
+{
+  "seed": 20260816,
+  "gt": "data/annotations/lvis_v1_minival.json",
+  "official_image_count": 4809,
+  "eligible_images_with_gt": 4752,
+  "selected_count": 500,
+  "selected_ids_sha256": "ef6005845238104c473a105478d9297b21911b123ea014dea6a36dcf9c14c3a7",
+  "first_10_ids": [
+    86483,
+    50638,
+    287667,
+    358427,
+    480212,
+    537270,
+    576031,
+    15335,
+    540466,
+    84752
+  ]
+}

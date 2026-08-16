@@ -1,0 +1,17 @@
+label_status,raw_vlm_label,normalized_label,normalization_reason,count
+invalid,berry,,no_lvis_match_or_known_status,4
+invalid,cheese,,no_lvis_match_or_known_status,22
+invalid,glass,,no_lvis_match_or_known_status,23
+invalid,grapes,,no_lvis_match_or_known_status,3
+invalid,nuts,,no_lvis_match_or_known_status,1
+unknown,unknown,,vlm_returned_unknown,19
+valid_lvis,bread,bread,direct_lvis_name,3
+valid_lvis,cake,cake,direct_lvis_name,11
+valid_lvis,cookie,cookie,direct_lvis_name,2
+valid_lvis,cracker,cracker,direct_lvis_name,2
+valid_lvis,grape,grape,direct_lvis_name,11
+valid_lvis,knife,knife,direct_lvis_name,4
+valid_lvis,plate,plate,direct_lvis_name,11
+valid_lvis,raspberry,raspberry,direct_lvis_name,2
+valid_lvis,table,table,direct_lvis_name,4
+valid_lvis,wineglass,wineglass,direct_lvis_name,5

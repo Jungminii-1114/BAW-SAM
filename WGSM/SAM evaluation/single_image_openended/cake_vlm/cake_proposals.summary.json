@@ -1,0 +1,52 @@
+{
+  "output_path": "/home/etri/khs-jm/BAW-SAM/WGSM/SAM evaluation/single_image_openended/cake_vlm/cake_proposals.json",
+  "run_dirs": [
+    "/home/etri/khs-jm/BAW-SAM/WGSM/SAM evaluation/single_image_openended/cake_u09375_b512"
+  ],
+  "num_images": 1,
+  "num_annotations": 127,
+  "num_cases": 1,
+  "variants": [
+    "Hybrid-M32-raw-u0.9375"
+  ],
+  "cases": [
+    {
+      "variant": "Hybrid-M32-raw-u0.9375",
+      "image_stem": "999999999999",
+      "masks_before": 512,
+      "masks_after_postprocess": 127,
+      "annotations_exported": 127,
+      "postprocess": {
+        "masks_before": 512,
+        "masks_after": 127,
+        "removed_by_quality_count": 32,
+        "removed_by_size_count": 0,
+        "removed_by_duplicate_count": 353,
+        "kept_via_containment_count": 46,
+        "duplicate_iou_098_count_before": 2490,
+        "duplicate_iou_098_count_after": 0,
+        "score_min_before": 0.06106722354888916,
+        "score_mean_before": 0.8361971974372864,
+        "score_max_before": 0.9861090779304504,
+        "score_min_after": 0.5003613233566284,
+        "score_mean_after": 0.7911668419837952,
+        "score_max_after": 0.9861090779304504,
+        "area_min_before": 50,
+        "area_mean_before": 19048.513671875,
+        "area_max_before": 67124,
+        "area_min_after": 60,
+        "area_mean_after": 4705.377952755905,
+        "area_max_after": 64751,
+        "quality_threshold": 0.5,
+        "min_mask_area_px": 16,
+        "max_mask_area_ratio": 0.98,
+        "duplicate_iou_thresh": 0.92,
+        "duplicate_area_similarity_thresh": 0.92,
+        "containment_preservation_thresh": 0.85,
+        "stability_filter_applied": false,
+        "stability_filter_reason": "stability_thresh is not used because ultralytics point-prompt SAM does not expose stability scores through the high-level Results API."
+      }
+    }
+  ],
+  "skipped_empty": []
+}

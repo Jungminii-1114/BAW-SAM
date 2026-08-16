@@ -1,0 +1,29 @@
+--- Seher_code/SAM_OED-main/qwen_label_crops.py.bak_before_wgsm_provenance	2026-08-16 00:00:29.299252227 +0900
++++ Seher_code/SAM_OED-main/qwen_label_crops.py	2026-08-16 00:02:18.132389707 +0900
+@@ -910,6 +910,26 @@
+             "sam_score": ann.get("score", ann.get("sam_score", 0.0)),
+             "vlm_label": ann.get("vlm_label", ""),
+             "vlm_score": ann.get("vlm_score"),
++            **{
++                key: ann[key]
++                for key in (
++                    "variant",
++                    "source",
++                    "source_stage",
++                    "query_index",
++                    "query_x",
++                    "query_y",
++                    "query_metadata",
++                    "query_quality",
++                    "proposal_index",
++                    "original_mask_index",
++                    "region_id",
++                    "run_dir",
++                    "fill_ratio",
++                    "rel_area",
++                )
++                if key in ann
++            },
+         })
+     return predictions
+ 

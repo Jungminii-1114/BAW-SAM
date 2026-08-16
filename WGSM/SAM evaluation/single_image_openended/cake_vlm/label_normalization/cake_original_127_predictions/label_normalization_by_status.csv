@@ -1,0 +1,4 @@
+label_status,count,rate
+invalid,53,0.41732283464566927
+unknown,19,0.14960629921259844
+valid_lvis,55,0.4330708661417323

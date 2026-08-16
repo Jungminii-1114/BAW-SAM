@@ -1,0 +1,128 @@
+{
+  "input": "/home/etri/khs-jm/BAW-SAM/WGSM/SAM evaluation/single_image_openended/cake_vlm/cake_qwen_predictions.json",
+  "record_key": "predictions",
+  "records_total": 127,
+  "labeled_count": 127,
+  "unlabeled_count": 0,
+  "unknown_count": 0,
+  "non_unknown_count": 127,
+  "unknown_rate_among_labeled": 0.0,
+  "image_count_labeled": 1,
+  "variant_counts": {
+    "Hybrid-M32-raw-u0.9375": 127
+  },
+  "source_counts": {
+    "uniform": 117,
+    "weighted": 10
+  },
+  "source_stage_counts": {
+    "H1": 2,
+    "H3": 8,
+    "None": 117
+  },
+  "label_counts_top20": [
+    [
+      "glass",
+      31
+    ],
+    [
+      "plate",
+      14
+    ],
+    [
+      "berry",
+      13
+    ],
+    [
+      "cheese slice",
+      13
+    ],
+    [
+      "cheese",
+      10
+    ],
+    [
+      "cake",
+      8
+    ],
+    [
+      "grape",
+      7
+    ],
+    [
+      "cracker",
+      6
+    ],
+    [
+      "table",
+      4
+    ],
+    [
+      "grapes",
+      4
+    ],
+    [
+      "cookie",
+      3
+    ],
+    [
+      "cake server",
+      2
+    ],
+    [
+      "knife",
+      2
+    ],
+    [
+      "cup",
+      2
+    ],
+    [
+      "leaf",
+      2
+    ],
+    [
+      "cheese knife",
+      1
+    ],
+    [
+      "sugar shaker",
+      1
+    ],
+    [
+      "bread",
+      1
+    ],
+    [
+      "oyster",
+      1
+    ],
+    [
+      "sugar cubes",
+      1
+    ]
+  ],
+  "missing_field_counts_among_labeled": {
+    "id": 0,
+    "image_id": 0,
+    "bbox": 0,
+    "score": 0,
+    "sam_score": 0,
+    "variant": 0,
+    "proposal_index": 0,
+    "original_mask_index": 0,
+    "query_index": 0,
+    "query_x": 0,
+    "query_y": 0,
+    "source": 0,
+    "source_stage": 0,
+    "region_id": 0,
+    "vlm_label": 0
+  },
+  "sam_score_min": 0.500361,
+  "sam_score_mean": 0.7911669291338586,
+  "sam_score_max": 0.986109,
+  "vlm_score_min": 0.98,
+  "vlm_score_mean": 0.9805511811023632,
+  "vlm_score_max": 0.99
+}

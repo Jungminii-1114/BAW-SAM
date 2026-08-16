@@ -1,0 +1,30 @@
+{
+  "input": "/home/etri/khs-jm/BAW-SAM/WGSM/SAM evaluation/single_image_openended/cake_vlm/cake_proposals.json",
+  "output": "/home/etri/khs-jm/BAW-SAM/WGSM/SAM evaluation/single_image_openended/cake_vlm/cake_original_top5.json",
+  "variants": [
+    "Hybrid-M32-raw-u0.9375"
+  ],
+  "selected_image_ids": [
+    999999999999
+  ],
+  "selection_mode": "top_score",
+  "top_per_variant_image": 5,
+  "stage_targets": null,
+  "require_stage_targets": false,
+  "images": 1,
+  "annotations": 5,
+  "selected_bucket_total": {
+    "uniform": 5
+  },
+  "selection_counts": {
+    "Hybrid-M32-raw-u0.9375/999999999999": 5
+  },
+  "selection_bucket_counts": {
+    "Hybrid-M32-raw-u0.9375/999999999999": {
+      "uniform": 5
+    }
+  },
+  "selection_bucket_shortfalls": {
+    "Hybrid-M32-raw-u0.9375/999999999999": {}
+  }
+}

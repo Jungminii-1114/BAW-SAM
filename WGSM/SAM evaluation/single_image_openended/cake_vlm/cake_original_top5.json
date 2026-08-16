@@ -1,0 +1,197 @@
+{
+  "info": {
+    "description": "Variant-balanced VLM labeling smoke subset",
+    "date_created": "2026/08/13",
+    "source_run_dirs": [
+      "/home/etri/khs-jm/BAW-SAM/WGSM/SAM evaluation/single_image_openended/cake_u09375_b512"
+    ],
+    "variants": [
+      "Hybrid-M32-raw-u0.9375"
+    ],
+    "postprocess": {
+      "pred_iou_thresh": 0.5,
+      "stability_thresh": 0.75,
+      "min_mask_area_px": 16,
+      "max_mask_area_ratio": 0.98,
+      "duplicate_iou_thresh": 0.92,
+      "duplicate_area_similarity_thresh": 0.92,
+      "containment_preservation_thresh": 0.85
+    },
+    "note": "category_id is fixed to 1 ('object'); labels are not predicted. Extra provenance fields are non-COCO metadata for analysis.",
+    "source_proposal_json": "/home/etri/khs-jm/BAW-SAM/WGSM/SAM evaluation/single_image_openended/cake_vlm/cake_proposals.json",
+    "selected_variants": [
+      "Hybrid-M32-raw-u0.9375"
+    ],
+    "selected_image_ids": [
+      999999999999
+    ],
+    "selection_mode": "top_score",
+    "top_per_variant_image": 5,
+    "stage_targets": null,
+    "require_stage_targets": false,
+    "annotation_ids_preserved": true
+  },
+  "licenses": [],
+  "images": [
+    {
+      "id": 999999999999,
+      "file_name": "999999999999.jpg",
+      "height": 427,
+      "width": 640
+    }
+  ],
+  "annotations": [
+    {
+      "id": 1,
+      "image_id": 999999999999,
+      "category_id": 1,
+      "bbox": [
+        0.0,
+        0.0,
+        640.0,
+        92.0
+      ],
+      "area": 28472.0,
+      "score": 0.986109,
+      "fill_ratio": 0.48356,
+      "rel_area": 0.10418618,
+      "segmentation": [],
+      "iscrowd": 0,
+      "variant": "Hybrid-M32-raw-u0.9375",
+      "run_dir": "/home/etri/khs-jm/BAW-SAM/WGSM/SAM evaluation/single_image_openended/cake_u09375_b512",
+      "proposal_index": 0,
+      "original_mask_index": 113,
+      "query_index": 113,
+      "query_x": 204.47690703998774,
+      "query_y": 8.0,
+      "source": "uniform",
+      "source_stage": null,
+      "region_id": null,
+      "query_quality": 0.0,
+      "query_metadata": {}
+    },
+    {
+      "id": 2,
+      "image_id": 999999999999,
+      "category_id": 1,
+      "bbox": [
+        16.0,
+        175.0,
+        251.0,
+        188.0
+      ],
+      "area": 25024.0,
+      "score": 0.979122,
+      "fill_ratio": 0.530304,
+      "rel_area": 0.09156909,
+      "segmentation": [],
+      "iscrowd": 0,
+      "variant": "Hybrid-M32-raw-u0.9375",
+      "run_dir": "/home/etri/khs-jm/BAW-SAM/WGSM/SAM evaluation/single_image_openended/cake_u09375_b512",
+      "proposal_index": 1,
+      "original_mask_index": 367,
+      "query_index": 367,
+      "query_x": 135.13211631999206,
+      "query_y": 285.3791628799827,
+      "source": "uniform",
+      "source_stage": null,
+      "region_id": null,
+      "query_quality": 0.0,
+      "query_metadata": {}
+    },
+    {
+      "id": 3,
+      "image_id": 999999999999,
+      "category_id": 1,
+      "bbox": [
+        0.0,
+        0.0,
+        640.0,
+        93.0
+      ],
+      "area": 26097.0,
+      "score": 0.974674,
+      "fill_ratio": 0.438458,
+      "rel_area": 0.09549546,
+      "segmentation": [],
+      "iscrowd": 0,
+      "variant": "Hybrid-M32-raw-u0.9375",
+      "run_dir": "/home/etri/khs-jm/BAW-SAM/WGSM/SAM evaluation/single_image_openended/cake_u09375_b512",
+      "proposal_index": 2,
+      "original_mask_index": 102,
+      "query_index": 102,
+      "query_x": 620.5456513599618,
+      "query_y": 54.229860479997114,
+      "source": "uniform",
+      "source_stage": null,
+      "region_id": null,
+      "query_quality": 0.0,
+      "query_metadata": {}
+    },
+    {
+      "id": 4,
+      "image_id": 999999999999,
+      "category_id": 1,
+      "bbox": [
+        0.0,
+        55.0,
+        640.0,
+        372.0
+      ],
+      "area": 64751.0,
+      "score": 0.973208,
+      "fill_ratio": 0.271972,
+      "rel_area": 0.23694013,
+      "segmentation": [],
+      "iscrowd": 0,
+      "variant": "Hybrid-M32-raw-u0.9375",
+      "run_dir": "/home/etri/khs-jm/BAW-SAM/WGSM/SAM evaluation/single_image_openended/cake_u09375_b512",
+      "proposal_index": 3,
+      "original_mask_index": 385,
+      "query_index": 385,
+      "query_x": 528.0859303999675,
+      "query_y": 354.72395359997836,
+      "source": "uniform",
+      "source_stage": null,
+      "region_id": null,
+      "query_quality": 0.0,
+      "query_metadata": {}
+    },
+    {
+      "id": 5,
+      "image_id": 999999999999,
+      "category_id": 1,
+      "bbox": [
+        290.0,
+        108.0,
+        203.0,
+        99.0
+      ],
+      "area": 12629.0,
+      "score": 0.961918,
+      "fill_ratio": 0.628402,
+      "rel_area": 0.04621268,
+      "segmentation": [],
+      "iscrowd": 0,
+      "variant": "Hybrid-M32-raw-u0.9375",
+      "run_dir": "/home/etri/khs-jm/BAW-SAM/WGSM/SAM evaluation/single_image_openended/cake_u09375_b512",
+      "proposal_index": 4,
+      "original_mask_index": 488,
+      "query_index": 488,
+      "query_x": 470.29860479997114,
+      "query_y": 135.13211631999206,
+      "source": "uniform",
+      "source_stage": null,
+      "region_id": null,
+      "query_quality": 0.0,
+      "query_metadata": {}
+    }
+  ],
+  "categories": [
+    {
+      "id": 1,
+      "name": "object",
+      "supercategory": "object"
+    }
+  ]
+}

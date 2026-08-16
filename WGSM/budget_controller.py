@@ -138,6 +138,7 @@ except Exception:
         deterministic_tie_break: bool = True
         stage_quality_normalization: StageQualityNormalization = StageQualityNormalization.RAW
         stage_rank_shrinkage_tau: float = 4.0
+        global_diversity_across_regions: bool = False
 
     @dataclass
     class UniformBranchConfig:
@@ -177,6 +178,10 @@ class RegionCandidatePool:
     score: float             # s_k, RegionScoreConfig 결과
     candidates: List[RegionCandidate]
     region_diagonal: float
+    # Variant-local allocation annotations (for example alternative
+    # redundancy-aware region scores).  Core allocation never interprets this
+    # field directly; the experiment materializes one explicit policy first.
+    metadata: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -521,7 +526,13 @@ class BudgetController(object):
             effective_quality[cid] = confidence * base_percentile[cid] + (1 - confidence) * 0.5
         return effective_quality, stage_pool_size
 
-    def _select_within_region(self, pool: RegionCandidatePool, quota: int) -> Tuple[List[FinalQuery], List[FinalQuery]]:
+    def _select_within_region(
+        self,
+        pool: RegionCandidatePool,
+        quota: int,
+        prior_global: Optional[List[FinalQuery]] = None,
+        global_distance_scale: Optional[float] = None,
+    ) -> Tuple[List[FinalQuery], List[FinalQuery]]:
         """
         _allocate_region_quotas()가 이 region에 분배한 quota만큼 pool.candidates 중에서 quality 높고
         서로 공간적으로 퍼져있는 점들을 뽑는 것이 목적이다.
@@ -552,11 +563,25 @@ class BudgetController(object):
         tie_break = self.quality_diversity_config.deterministic_tie_break
         region_diagonal = pool.region_diagonal
 
+        prior_global = prior_global or []
+        use_global = self.quality_diversity_config.global_diversity_across_regions
+
         def diversity(candidate_point):
-            if not selected:
+            references = list(selected)
+            if use_global:
+                references.extend(prior_global)
+            if not references:
                 return 1.0
-            distance = min(math.hypot(candidate_point.x - s.x, candidate_point.y - s.y) for s in selected)
-            return min(distance / max(region_diagonal, 1e-8), 1.0)
+            distance = min(
+                math.hypot(candidate_point.x - s.x, candidate_point.y - s.y)
+                for s in references
+            )
+            scale = (
+                global_distance_scale
+                if use_global and global_distance_scale is not None
+                else region_diagonal
+            )
+            return min(distance / max(scale, 1e-8), 1.0)
 
         def score(candidate_point):
             return alpha * effective_quality[id(candidate_point)] + (1 - alpha) * diversity(candidate_point)
@@ -569,12 +594,34 @@ class BudgetController(object):
             selected.append(best)
             remaining.remove(best)
 
-        selected_queries = [
-            FinalQuery(x=c.x, y=c.y, source="weighted", region_id=pool.region_id, quality=c.quality,
-                       source_stage=c.source_stage,
-                       metadata={**c.metadata, "stage_pool_size": stage_pool_size[id(c)]})
-            for c in selected
-        ]
+        selected_queries = []
+        running_prior = list(prior_global)
+        for c in selected:
+            metadata = {**c.metadata, "stage_pool_size": stage_pool_size[id(c)]}
+            if use_global:
+                nearest = min(
+                    (
+                        math.hypot(c.x - query.x, c.y - query.y)
+                        for query in running_prior
+                    ),
+                    default=None,
+                )
+                metadata["global_candidate_diversity"] = {
+                    "enabled": True,
+                    "nearest_prior_weighted_px": nearest,
+                    "distance_scale_px": float(global_distance_scale or 0.0),
+                }
+            query = FinalQuery(
+                x=c.x,
+                y=c.y,
+                source="weighted",
+                region_id=pool.region_id,
+                quality=c.quality,
+                source_stage=c.source_stage,
+                metadata=metadata,
+            )
+            selected_queries.append(query)
+            running_prior.append(query)
         return selected_queries, to_leftover_queries(remaining)
 
     def _farthest_point_order(self, points: List[Tuple[float, float]]) -> List[Tuple[float, float]]:
@@ -974,9 +1021,24 @@ class BudgetController(object):
 
         weighted_queries: List[FinalQuery] = []
         region_leftover: List[FinalQuery] = []
-        for pool in regions:
+        use_global = self.quality_diversity_config.global_diversity_across_regions
+        selection_regions = (
+            sorted(regions, key=lambda pool: (-float(pool.score), str(pool.region_id)))
+            if use_global
+            else regions
+        )
+        h, w = image_shape
+        global_distance_scale = math.sqrt(
+            max(float(h * w), 1.0) / max(int(weighted_budget), 1)
+        )
+        for pool in selection_regions:
             region_quota = quota.get(pool.region_id, 0)
-            selected, leftover = self._select_within_region(pool, region_quota)
+            selected, leftover = self._select_within_region(
+                pool,
+                region_quota,
+                prior_global=weighted_queries if use_global else None,
+                global_distance_scale=global_distance_scale if use_global else None,
+            )
             weighted_queries.extend(selected)
             region_leftover.extend(leftover)
 

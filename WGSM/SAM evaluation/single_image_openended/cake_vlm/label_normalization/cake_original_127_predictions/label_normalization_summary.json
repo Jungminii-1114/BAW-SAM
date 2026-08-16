@@ -1,0 +1,200 @@
+{
+  "input": "/home/etri/khs-jm/BAW-SAM/WGSM/SAM evaluation/single_image_openended/cake_vlm/cake_original_127_predictions.json",
+  "record_key": "predictions",
+  "lvis_ann": "/home/etri/khs-jm/BAW-SAM/data/annotations/lvis_v1_val.json",
+  "records_total": 127,
+  "evaluable_lvis_label_count": 55,
+  "evaluable_lvis_label_rate": 0.4330708661417323,
+  "status_counts": {
+    "invalid": 53,
+    "unknown": 19,
+    "valid_lvis": 55
+  },
+  "raw_label_counts": [
+    [
+      "glass",
+      23
+    ],
+    [
+      "cheese",
+      22
+    ],
+    [
+      "unknown",
+      19
+    ],
+    [
+      "cake",
+      11
+    ],
+    [
+      "plate",
+      11
+    ],
+    [
+      "grape",
+      11
+    ],
+    [
+      "wineglass",
+      5
+    ],
+    [
+      "table",
+      4
+    ],
+    [
+      "knife",
+      4
+    ],
+    [
+      "berry",
+      4
+    ],
+    [
+      "grapes",
+      3
+    ],
+    [
+      "bread",
+      3
+    ],
+    [
+      "cracker",
+      2
+    ],
+    [
+      "raspberry",
+      2
+    ],
+    [
+      "cookie",
+      2
+    ],
+    [
+      "nuts",
+      1
+    ]
+  ],
+  "normalized_label_counts": [
+    [
+      "cake",
+      11
+    ],
+    [
+      "plate",
+      11
+    ],
+    [
+      "grape",
+      11
+    ],
+    [
+      "wineglass",
+      5
+    ],
+    [
+      "table",
+      4
+    ],
+    [
+      "knife",
+      4
+    ],
+    [
+      "bread",
+      3
+    ],
+    [
+      "cracker",
+      2
+    ],
+    [
+      "raspberry",
+      2
+    ],
+    [
+      "cookie",
+      2
+    ]
+  ],
+  "local_alias_to_lvis": {
+    "stop": "stop_sign",
+    "stop sign": "stop_sign",
+    "teddy": "teddy_bear",
+    "teddy bear": "teddy_bear",
+    "tv": "television_set",
+    "television": "television_set",
+    "bus": "bus_(vehicle)",
+    "laptop": "laptop_computer",
+    "monitor": "monitor_(computer_equipment) computer_monitor",
+    "computer_monitor": "monitor_(computer_equipment) computer_monitor",
+    "tie": "necktie",
+    "skier": "person",
+    "baseball_player": "person",
+    "paddleboarder": "person"
+  },
+  "background_labels": [
+    "background",
+    "baseball_field",
+    "brick",
+    "carpet",
+    "ceiling",
+    "cloud",
+    "dirt",
+    "door",
+    "floor",
+    "grass",
+    "ground",
+    "mountain",
+    "pavement",
+    "road",
+    "rug",
+    "sand",
+    "sky",
+    "snow",
+    "stone",
+    "street",
+    "tabletop",
+    "tile",
+    "tree",
+    "wall",
+    "water",
+    "window",
+    "wood"
+  ],
+  "part_labels": [
+    "arm",
+    "ear",
+    "eye",
+    "eyes",
+    "face",
+    "foot",
+    "hand",
+    "handle",
+    "head",
+    "leg",
+    "mouth",
+    "nose",
+    "paw",
+    "screen",
+    "tail",
+    "wheel"
+  ],
+  "generic_labels": [
+    "animal",
+    "box",
+    "clothes",
+    "clothing",
+    "container",
+    "food",
+    "furniture",
+    "item",
+    "object",
+    "plant",
+    "sign",
+    "stuff",
+    "thing",
+    "vehicle"
+  ]
+}

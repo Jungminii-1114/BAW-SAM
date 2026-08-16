@@ -1,0 +1,2 @@
+variant,n_images,gt_count_sum,pred_after_mean,max_iou_mean_avg,max_iou_max_avg,recall_50_avg,recall_75_avg,mean_recall_50_95_avg,removed_duplicate_mean,dup_before_mean,dup_after_mean
+Hybrid-M32-raw,48,693,35.5625,0.489007355679439,0.8444384048842801,0.5112531929400846,0.44767660163003886,0.4082275650567209,82.41666666666667,761.0416666666666,0.0

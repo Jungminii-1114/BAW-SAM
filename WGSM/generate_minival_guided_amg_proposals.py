@@ -43,14 +43,18 @@ from evaluate_budget_controller_with_sam import (  # noqa: E402
     PrebudgetResult,
     ResponseOperator,
     allocate_queries,
+    allocate_fft_energy_queries,
     build_dense_grid_queries,
     build_pools_once,
     final_queries_to_points,
     get_variants,
     is_dense_grid_variant,
+    is_fft_energy_variant,
     make_dense_grid_diagnostic,
     read_image_shape,
     serialize_final_queries,
+    summarize_selected_interiorization,
+    summarize_selected_redundancy,
 )
 
 
@@ -515,7 +519,11 @@ def main() -> None:
         if not required and not production_required:
             print(f"[{image_index}/{len(images)}] {image_path.name}: already complete")
             continue
-        needs_wgsm = any(variant.uniform_fraction < 1.0 for variant in required)
+        needs_wgsm = any(
+            variant.uniform_fraction < 1.0
+            and not is_fft_energy_variant(variant)
+            for variant in required
+        )
         if needs_wgsm:
             prebudget = build_pools_once(
                 str(image_path),
@@ -588,6 +596,7 @@ def main() -> None:
             )
 
         for variant in required:
+            fft_diagnostic = None
             if is_dense_grid_variant(variant):
                 final_queries = build_dense_grid_queries(
                     prebudget.img_shape,
@@ -597,13 +606,22 @@ def main() -> None:
                     variant.total_budget,
                     len(final_queries),
                 )
+            elif is_fft_energy_variant(variant):
+                final_queries, diagnostic, fft_diagnostic = allocate_fft_energy_queries(
+                    str(image_path),
+                    prebudget.img_shape,
+                    variant,
+                )
             else:
                 final_queries, diagnostic = allocate_queries(
                     prebudget.pools,
                     prebudget.img_shape,
                     variant,
                 )
+                fft_diagnostic = None
             points = final_queries_to_points(final_queries, prebudget.img_shape)
+            interiorization_diagnostic = summarize_selected_interiorization(final_queries)
+            redundancy_diagnostic = summarize_selected_redundancy(final_queries)
             if points.shape[0] != variant.total_budget:
                 raise RuntimeError(
                     f"Budget invariant failed for {variant.name}/{image_id}: "
@@ -642,12 +660,20 @@ def main() -> None:
                     "max_active_regions": variant.max_active_regions,
                     "stage_quality_normalization": variant.stage_quality_normalization,
                     "disabled_stages": list(variant.disabled_stages),
+                    "interiorization_policy": variant.interiorization_policy,
+                    "minimum_h2_queries": variant.minimum_h2_queries,
+                    "redundancy_policy": variant.redundancy_policy,
+                    "global_candidate_diversity": variant.global_candidate_diversity,
+                    "fft_energy_baseline": variant.fft_energy_baseline,
                 },
                 "mode": args.mode,
                 "input_point_count": int(points.shape[0]),
                 "output_proposal_count": len(annotations),
                 "sam_sec": sam_sec,
                 "budget_diagnostic": diagnostic.__dict__,
+                "fft_energy_diagnostic": fft_diagnostic,
+                "interiorization_diagnostic": interiorization_diagnostic,
+                "redundancy_diagnostic": redundancy_diagnostic,
                 "final_queries": (
                     serialize_final_queries(final_queries)
                     if args.save_query_provenance
@@ -669,6 +695,11 @@ def main() -> None:
                         "max_active_regions": variant.max_active_regions,
                         "stage_quality_normalization": variant.stage_quality_normalization,
                         "disabled_stages": list(variant.disabled_stages),
+                        "interiorization_policy": variant.interiorization_policy,
+                        "minimum_h2_queries": variant.minimum_h2_queries,
+                        "redundancy_policy": variant.redundancy_policy,
+                        "global_candidate_diversity": variant.global_candidate_diversity,
+                        "fft_energy_baseline": variant.fft_energy_baseline,
                     },
                     "completed_images": 0,
                     "input_points": 0,

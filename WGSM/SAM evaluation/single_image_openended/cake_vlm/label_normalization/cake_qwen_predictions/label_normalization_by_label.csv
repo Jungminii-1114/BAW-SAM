@@ -1,0 +1,22 @@
+label_status,raw_vlm_label,normalized_label,normalization_reason,count
+invalid,berry,,no_lvis_match_or_known_status,13
+invalid,cake server,,no_lvis_match_or_known_status,2
+invalid,cheese,,no_lvis_match_or_known_status,10
+invalid,cheese knife,,no_lvis_match_or_known_status,1
+invalid,cheese slice,,no_lvis_match_or_known_status,13
+invalid,glass,,no_lvis_match_or_known_status,31
+invalid,grapes,,no_lvis_match_or_known_status,4
+invalid,leaf,,no_lvis_match_or_known_status,2
+invalid,oyster,,no_lvis_match_or_known_status,1
+invalid,plates,,no_lvis_match_or_known_status,1
+invalid,sugar cubes,,no_lvis_match_or_known_status,1
+invalid,sugar shaker,,no_lvis_match_or_known_status,1
+valid_lvis,bread,bread,direct_lvis_name,1
+valid_lvis,cake,cake,direct_lvis_name,8
+valid_lvis,cookie,cookie,direct_lvis_name,3
+valid_lvis,cracker,cracker,direct_lvis_name,6
+valid_lvis,cup,cup,direct_lvis_name,2
+valid_lvis,grape,grape,direct_lvis_name,7
+valid_lvis,knife,knife,direct_lvis_name,2
+valid_lvis,plate,plate,direct_lvis_name,14
+valid_lvis,table,table,direct_lvis_name,4

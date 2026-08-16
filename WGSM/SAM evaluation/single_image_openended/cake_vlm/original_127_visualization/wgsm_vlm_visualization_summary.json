@@ -1,0 +1,53 @@
+{
+  "input": "/home/etri/khs-jm/BAW-SAM/WGSM/SAM evaluation/single_image_openended/cake_vlm/cake_original_127_predictions.json",
+  "image_dir": "/home/etri/khs-jm/BAW-SAM/data/custom_vlm",
+  "output_dir": "/home/etri/khs-jm/BAW-SAM/WGSM/SAM evaluation/single_image_openended/cake_vlm/original_127_visualization",
+  "images_visualized": 1,
+  "records_labeled": 127,
+  "draw_query_point": true,
+  "saved_paths": [
+    "/home/etri/khs-jm/BAW-SAM/WGSM/SAM evaluation/single_image_openended/cake_vlm/original_127_visualization/999999999999_wgsm_vlm_overlay.jpg"
+  ],
+  "legend_bgr": {
+    "H1": [
+      80,
+      220,
+      80
+    ],
+    "H2": [
+      80,
+      180,
+      255
+    ],
+    "H3": [
+      255,
+      180,
+      60
+    ],
+    "uniform": [
+      220,
+      120,
+      255
+    ],
+    "dense_grid": [
+      255,
+      120,
+      120
+    ],
+    "weighted": [
+      120,
+      255,
+      180
+    ],
+    "unknown": [
+      180,
+      180,
+      180
+    ],
+    "none": [
+      230,
+      230,
+      60
+    ]
+  }
+}

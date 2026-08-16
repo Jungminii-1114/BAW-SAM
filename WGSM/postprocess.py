@@ -375,6 +375,12 @@ class Postprocessor:
                 
     
     def _count_duplicate_pairs(self, masks, iou_thresh=0.98) -> int:
+        # This is a reporting-only O(N^2 * H * W) statistic; it does not
+        # participate in the actual greedy duplicate filter above.  At B=512
+        # it dominates evaluation time, so large-budget evaluation may disable
+        # only this diagnostic while preserving proposals and recall exactly.
+        if os.environ.get("WGSM_SKIP_DUP_PAIR_DIAGNOSTIC", "0") == "1":
+            return -1
         areas = self._mask_areas(masks)
         count = 0
 

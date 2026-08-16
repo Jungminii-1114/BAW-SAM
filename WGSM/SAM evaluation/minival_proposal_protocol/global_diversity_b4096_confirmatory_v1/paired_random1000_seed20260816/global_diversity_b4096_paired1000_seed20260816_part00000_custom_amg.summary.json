@@ -1,0 +1,81 @@
+{
+  "gt": "/home/etri/khs-jm/BAW-SAM/data/annotations/lvis_v1_minival.json",
+  "image_dir": "/home/etri/khs-jm/BAW-SAM/data/val2017",
+  "checkpoint": "/home/etri/khs-jm/BAW-SAM/sam2.1_l.pt",
+  "mode": "custom_amg",
+  "run_name": "global_diversity_b4096_paired1000_seed20260816",
+  "start_index": 0,
+  "selected_image_count": 1000,
+  "variants": {
+    "Hybrid-M32-raw-u0.9375": {
+      "output": "/home/etri/khs-jm/BAW-SAM/WGSM/SAM evaluation/minival_proposal_protocol/global_diversity_b4096_confirmatory_v1/paired_random1000_seed20260816/global_diversity_b4096_paired1000_seed20260816_Hybrid-M32-raw-u0.9375_part00000_custom_amg.jsonl",
+      "settings": {
+        "total_budget": 4096,
+        "uniform_fraction": 0.9375,
+        "max_active_regions": 32,
+        "stage_quality_normalization": "raw",
+        "disabled_stages": [],
+        "interiorization_policy": null,
+        "minimum_h2_queries": 0,
+        "redundancy_policy": null,
+        "global_candidate_diversity": false,
+        "fft_energy_baseline": false
+      },
+      "completed_images": 1000,
+      "input_points": 4096000,
+      "output_proposals": 114122,
+      "sam_seconds": 8178.489825248718
+    },
+    "Hybrid-M32-raw-u0.9375-GlobalCandidateDiversity": {
+      "output": "/home/etri/khs-jm/BAW-SAM/WGSM/SAM evaluation/minival_proposal_protocol/global_diversity_b4096_confirmatory_v1/paired_random1000_seed20260816/global_diversity_b4096_paired1000_seed20260816_Hybrid-M32-raw-u0.9375-GlobalCandidateDiversity_part00000_custom_amg.jsonl",
+      "settings": {
+        "total_budget": 4096,
+        "uniform_fraction": 0.9375,
+        "max_active_regions": 32,
+        "stage_quality_normalization": "raw",
+        "disabled_stages": [],
+        "interiorization_policy": null,
+        "minimum_h2_queries": 0,
+        "redundancy_policy": null,
+        "global_candidate_diversity": true,
+        "fft_energy_baseline": false
+      },
+      "completed_images": 1000,
+      "input_points": 4096000,
+      "output_proposals": 114069,
+      "sam_seconds": 8112.800637483597
+    },
+    "UniformOnly-128": {
+      "output": "/home/etri/khs-jm/BAW-SAM/WGSM/SAM evaluation/minival_proposal_protocol/global_diversity_b4096_confirmatory_v1/paired_random1000_seed20260816/global_diversity_b4096_paired1000_seed20260816_UniformOnly-128_part00000_custom_amg.jsonl",
+      "settings": {
+        "total_budget": 4096,
+        "uniform_fraction": 1.0,
+        "max_active_regions": null,
+        "stage_quality_normalization": "raw",
+        "disabled_stages": [],
+        "interiorization_policy": null,
+        "minimum_h2_queries": 0,
+        "redundancy_policy": null,
+        "global_candidate_diversity": false,
+        "fft_energy_baseline": false
+      },
+      "completed_images": 1000,
+      "input_points": 4096000,
+      "output_proposals": 112939,
+      "sam_seconds": 8114.596838235855
+    }
+  },
+  "sam_internal_settings": {
+    "production_points_stride": 64,
+    "points_batch_size": 128,
+    "crop_n_layers": 0,
+    "pred_iou_thresh": 0.5,
+    "stability_thresh": 0.75,
+    "gen_nms_thresh": 0.7,
+    "within_crop_iou_requested": 0.7,
+    "within_crop_iou_default": 0.7,
+    "within_crop_iou_effective": 0.7,
+    "inter_crop_nms_thresh": 0.7
+  },
+  "wgsm_postprocess_applied": false
+}

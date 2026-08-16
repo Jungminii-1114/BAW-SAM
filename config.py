@@ -292,6 +292,9 @@ class QualityDiversityConfig:
     # RANK_SHRINKAGE 전용. tau가 클수록 더 많은 stage 후보(n)가 있어야 rank를 온전히 신뢰한다
     # (confidence=n/(n+tau)). provisional -- ablation 대상.
     stage_rank_shrinkage_tau: float = 4.0
+    # Experimental candidate-level diversity. When enabled, region-local QD
+    # also sees weighted prompts already selected from higher-score regions.
+    global_diversity_across_regions: bool = False
 
 
 @dataclass
