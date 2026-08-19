@@ -1,0 +1,15 @@
+# GPU PyTorch should be installed with the index URL matching the server CUDA.
+# The validated reference was torch 2.5.1+cu121 / torchvision 0.20.1+cu121.
+torch==2.5.1
+torchvision==0.20.1
+numpy>=1.26,<3
+opencv-python>=4.8,<5
+PyWavelets>=1.5,<2
+scipy>=1.11,<2
+matplotlib>=3.8,<4
+Pillow>=10,<13
+PyYAML>=6,<7
+requests>=2.31,<3
+tqdm>=4.66,<5
+psutil>=5.9,<8
+ultralytics==8.4.118
