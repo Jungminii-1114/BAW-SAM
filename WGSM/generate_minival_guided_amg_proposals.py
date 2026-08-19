@@ -39,6 +39,7 @@ for module_path in (THIS_DIR, ROOT):
     if str(module_path) not in sys.path:
         sys.path.insert(0, str(module_path))
 
+from production_nested_grid import build_production_nested_grid  # noqa: E402
 from evaluate_budget_controller_with_sam import (  # noqa: E402
     PrebudgetResult,
     ResponseOperator,
@@ -82,6 +83,11 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument("--points-stride", type=int, default=64)
+    parser.add_argument(
+        "--production-nested-replacement", action="store_true",
+        help="Keep the Production 64x64 master grid and replace fixed slots with guided queries.",
+    )
+    parser.add_argument("--replacement-count", type=int, default=256)
     parser.add_argument("--start-index", type=int, default=0)
     parser.add_argument("--max-images", type=int, default=None)
     parser.add_argument(
@@ -258,12 +264,20 @@ def run_custom_amg(
     points: np.ndarray,
     image_shape: tuple[int, int],
     args: argparse.Namespace,
+    normalized_grid: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, float]:
     height, width = image_shape
-    normalized = points.astype(np.float32).copy()
-    normalized[:, 0] /= max(float(width), 1.0)
-    normalized[:, 1] /= max(float(height), 1.0)
-    normalized = np.clip(normalized, 0.0, 1.0)
+    if normalized_grid is None:
+        normalized = points.astype(np.float32).copy()
+        normalized[:, 0] /= max(float(width), 1.0)
+        normalized[:, 1] /= max(float(height), 1.0)
+        normalized = np.clip(normalized, 0.0, 1.0)
+    else:
+        normalized = np.asarray(normalized_grid, dtype=np.float64)
+        if normalized.shape != (args.points_stride**2, 2):
+            raise RuntimeError(f'Explicit Production grid has invalid shape: {normalized.shape}')
+        if not np.isfinite(normalized).all() or np.any(normalized < 0.0) or np.any(normalized > 1.0):
+            raise RuntimeError('Explicit Production grid contains invalid coordinates')
     if torch.cuda.is_available():
         torch.cuda.synchronize()
     start = time.time()
@@ -428,6 +442,13 @@ def main() -> None:
     output_dir = Path(args.output_dir).expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     response_operator = ResponseOperator(args.response_operator)
+    if args.production_nested_replacement:
+        if args.mode != 'custom_amg':
+            raise ValueError('--production-nested-replacement requires --mode custom_amg')
+        if args.crop_n_layers != 0:
+            raise ValueError('--production-nested-replacement requires --crop-n-layers 0')
+        if args.total_budget != args.points_stride**2:
+            raise ValueError('Nested protocol requires total_budget == points_stride**2')
     variants = selected_variants(
         args.variants,
         args.total_budget,
@@ -620,6 +641,15 @@ def main() -> None:
                 )
                 fft_diagnostic = None
             points = final_queries_to_points(final_queries, prebudget.img_shape)
+            production_nested_diagnostic = None
+            normalized_grid = None
+            if args.production_nested_replacement:
+                normalized_grid, production_nested_diagnostic = build_production_nested_grid(
+                    final_queries, prebudget.img_shape,
+                    points_stride=args.points_stride,
+                    replacement_count=args.replacement_count,
+                    crop_n_layers=args.crop_n_layers,
+                )
             interiorization_diagnostic = summarize_selected_interiorization(final_queries)
             redundancy_diagnostic = summarize_selected_redundancy(final_queries)
             if points.shape[0] != variant.total_budget:
@@ -634,6 +664,7 @@ def main() -> None:
                     points,
                     prebudget.img_shape,
                     args,
+                    normalized_grid=normalized_grid,
                 )
             else:
                 boxes, scores, sam_sec = run_point_prompt(
@@ -674,6 +705,7 @@ def main() -> None:
                 "fft_energy_diagnostic": fft_diagnostic,
                 "interiorization_diagnostic": interiorization_diagnostic,
                 "redundancy_diagnostic": redundancy_diagnostic,
+                "production_nested_diagnostic": production_nested_diagnostic,
                 "final_queries": (
                     serialize_final_queries(final_queries)
                     if args.save_query_provenance
