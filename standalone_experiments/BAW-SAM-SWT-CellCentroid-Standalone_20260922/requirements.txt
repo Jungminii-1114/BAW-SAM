@@ -1,0 +1,9 @@
+# Install the PyTorch build that matches the target server's CUDA version first.
+torch==2.5.1
+torchvision==0.20.1
+ultralytics==8.4.118
+numpy>=1.26,<3
+opencv-python>=4.8,<5
+PyWavelets>=1.5,<2
+matplotlib>=3.8,<4
+Pillow>=10,<13
